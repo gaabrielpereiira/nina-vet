@@ -57,13 +57,27 @@ No ambiente local, `dev-local/api.mjs` usa uma **IA simulada**
 (`simulatedGemini`), com chave sintética `dev-local-…`: nada sai da máquina e as
 respostas começam com "(IA simulada)".
 
-## Publicação (quando for pedida)
+## Publicação
 
-1. Publicar a **API** primeiro: ela aceita a `0012_agent_studio.sql` como opcional
-   no `/readyz` e, sem ela, a área mostra a página anterior (somente leitura).
-2. Publicar a **interface** (a CSP não muda nesta etapa).
-3. Com backup, aplicar a `0012` e `server/sql/agent-studio-role.sql` como
-   `nina_owner`, com ensaio em ROLLBACK antes do COMMIT. O script de publicação
-   no padrão dos demais (`prepare-*.mjs`) ainda não foi criado.
+Ordem obrigatória (a API anterior não conhece a 0011 e ficaria fora do ar):
 
-Para voltar a uma API anterior à 0012, basta a API: as tabelas novas ficam sem uso.
+1. **Backup** do banco (`pg_dump -Fc`) e leitura integral do arquivo.
+2. **API** (`nina-api`), aguardando `/readyz` 200. Ela aceita 10, 11 ou 12 migrações.
+3. **Interface** (`nina-web`). A CSP passa a ter `blob:` (mídia) e `'self'` em
+   `connect-src` (fontes do leitor de PDF).
+4. **Mídia (0011), fechada:** `prepare-chat.mjs --media` (ensaio) e
+   `--media --commit`. O envio continua fechado: `--media-write` é outra etapa.
+5. **Área do agente (0012):** `prepare-agent-studio.mjs` (ensaio) e `--commit`.
+   Recusa rodar antes da 0011.
+
+O arquivo de aplicação é o ensaio com `COMMIT` na última linha. Os geradores não
+se conectam ao banco; o SQL roda como `nina_owner` no banco `nina` e confere o
+histórico e os checksums antes de mudar qualquer coisa.
+
+**Volta**, na ordem inversa e só antes de voltar a uma API anterior:
+`prepare-agent-studio.mjs --rollback --commit`, depois
+`prepare-chat.mjs --media-rollback --commit`, depois a API antiga. A volta da 0012
+apaga rascunho e versões; a configuração importada (0007) fica.
+
+Os arquivos de 30/11/2026 ficaram em `publicacao.local/` (fora do Git), ensaiados
+no PostgreSQL local a partir do mesmo estado da produção (10 migrações).
