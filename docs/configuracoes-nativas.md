@@ -1,5 +1,8 @@
 # Configurações da Nina no PostgreSQL nativo
 
+> A edição da configuração agora fica na área Agente & IA (`docs/agente-e-ia.md`).
+> Este documento registra a importação original (0007), que segue somente leitura.
+
 A página administrativa `/nina/configuracoes` recupera as instruções e preferências
 operacionais do backup de 04/11. É somente leitura nesta etapa. A API
 `GET /v1/agent/settings` exige conta administrativa ativa, rejeita parâmetros e

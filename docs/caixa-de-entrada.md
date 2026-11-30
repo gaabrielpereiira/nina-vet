@@ -45,8 +45,7 @@ conversa aberta a cada 3 s, enquanto a aba está visível.
   página, mas não a recarregar ou fechar a aba.
 - **Processador:** esvazia a fila sem pausa entre eventos e descansa 2 s vazio.
 
-O envio é só de texto (até 4.000 caracteres), dentro da janela do WhatsApp.
-Segundo a documentação do provedor, há limite de cerca de 10 mensagens por
+O texto vai até 4.000 caracteres, dentro da janela do WhatsApp. Segundo a documentação do provedor, há limite de cerca de 10 mensagens por
 minuto para o mesmo contato; o excesso aparece como recusado.
 
 ### Publicação
@@ -81,6 +80,56 @@ Só para voltar ao código anterior, nesta ordem: desligar
 bloqueado por `--revoke`), aplicar `--rollback --commit` e então publicar a versão
 antiga. O retorno apaga apenas as posições de leitura; mensagens e envios ficam.
 
+## Envio de mídia (migração 0011)
+
+Preparado e testado só no ambiente local. Nenhum arquivo foi enviado pelo
+provedor real. O contrato vem da especificação OpenAPI pública do Zernio.
+
+- **Anexar, colar ou arrastar** até 10 arquivos, com prévia e legenda (no
+  primeiro arquivo que não seja áudio). Cada arquivo é uma mensagem, em ordem.
+- **Limites:** imagem 5 MB, vídeo e áudio 16 MB, documento 20 MB. O servidor
+  identifica o tipo pelo conteúdo e recusa HEIC, MOV, vídeo que não seja H.264,
+  documentos com macro e tipos desconhecidos: quem converte é o navegador, antes.
+- **Arquivos do iPhone:** HEIC vira JPG (Safari abre sozinho; nos demais, libheif
+  em um Worker). Vídeos passam por `media-video.ts` (mediabunny + WebCodecs): se já
+  são H.264/AAC compatíveis, só trocam de embalagem, sem perda; HEVC, HDR, H.264
+  "High" com quadros reordenados ou acima de 16 MB são convertidos para até
+  1280 px, 30 quadros por segundo. Acima de uns 4 minutos o vídeo é recusado antes
+  de converter. Precisa de Chrome, Edge ou Safari atualizados. Cópias
+  interrompidas são recusadas.
+- **Privacidade:** fotos são redesenhadas no navegador (até 2560 px) e vídeos são
+  reembalados, o que remove localização e dados da câmera. Só documentos mantêm o
+  nome. O provedor hospeda o arquivo enviado em uma URL pública própria dele: não
+  enviar por aqui o que não poderia ficar nessa condição.
+- **Voz:** até 10 minutos, com pausa e prévia antes de enviar; no limite a gravação
+  para e espera. A gravação do Chrome (WebM) é reembalada em OGG mono, o formato de
+  voz do WhatsApp; estéreo ou erro seguem como WebM, que o provedor converte. O
+  microfone abre só durante a gravação e fica mudo na pausa.
+- **Ouvir:** player próprio com duração, ondas, velocidade 1×/1,5×/2× e download.
+- **Ver:** fotos, vídeos e PDFs da conversa abrem dentro da Nina, com zoom, anterior
+  e próxima; o botão voltar fecha (`midia` no endereço). O PDF é só desenhado
+  (pdf.js): scripts, formulários e links dele não funcionam. PDF com senha,
+  danificado ou acima de 40 MB oferece o download.
+- **Histórico:** o arquivo é guardado com o mesmo ID que o eco procura. Se o eco
+  chegar antes, vale a versão dele; se o disco falhar, o eco entrega o arquivo.
+- **Permissão própria:** liberar texto não libera mídia. Sem a 0011, sem
+  permissão ou sem armazenamento, os botões não aparecem.
+
+A confirmar no primeiro teste real: PDF e Office por `multipart` (a especificação
+cita "documentos", mas a lista de formatos não os inclui), legenda na mesma
+mensagem, voz em OGG e vídeos convertidos. Não testado em Safari, Windows nem com
+arquivos de um iPhone de verdade (só equivalentes gerados no Mac).
+
+Bibliotecas carregadas só quando usadas, em versão fixa: `pdfjs-dist` (Apache-2.0),
+`mediabunny` (MPL-2.0) e `libheif-js` (LGPL-3.0, em arquivo separado). Nenhuma exige
+`eval` nem WebAssembly na CSP. As licenças estão em `public/licencas.txt`.
+
+Publicação, depois do texto validado: publicar **API**, depois **interface** (a CSP
+passa a permitir `blob:` em imagens e mídia e `'self'` em `connect-src`), e então `prepare-chat.mjs --media`
+(ensaio e `--commit`). A API anterior recusa a 0011 no `/readyz`. Liberar com
+`--media-write`, que exige o texto já liberado. `--revoke` fecha texto e mídia.
+Para voltar à API anterior, aplicar antes `--media-rollback --commit`.
+
 ### Ambiente local
 
 `bash server/scripts/dev-local/reset.sh` recria banco, usuários e conversas
@@ -88,4 +137,4 @@ fictícias. `server/scripts/dev-local/api.mjs` roda a API com o WhatsApp simulad
 sem rede externa. Para um tutor fictício escrever:
 `node --env-file=server/.env server/scripts/dev-local/tutor.mjs mariana "Oi"`.
 Textos com `#falha`, `#incerto` e `#lento` simulam problemas de envio; mensagens
-terminadas em `?` recebem resposta.
+terminadas em `?` e qualquer arquivo recebem resposta.

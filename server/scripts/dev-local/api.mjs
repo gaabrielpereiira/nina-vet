@@ -5,7 +5,7 @@ import { readMigrations } from '../../src/migrations.mjs';
 import { createApp } from '../../src/app.mjs';
 import { createHttpServer } from '../../src/http.mjs';
 import { createChannelWorker } from '../../src/channel-worker.mjs';
-import { assertLocal, deliver, simulatedArchive, simulatedProvider } from './simulator.mjs';
+import { assertLocal, deliver, simulatedArchive, simulatedGemini, simulatedProvider } from './simulator.mjs';
 
 const config = readConfig();
 assertLocal(config);
@@ -16,8 +16,10 @@ await assertRuntimeRole(db);
 const migrations = await readMigrations();
 const archive = simulatedArchive(config, process.env.ZERNIO_API_KEY);
 await archive.prepare();
-const app = createApp({ db, config, migrations, log, aiFetch: blocked, vetsoftFetch: blocked,
-  whatsappFetch: simulatedProvider(config, event => deliver(app, config, event), log), mediaReady: () => archive.prepare() });
+// A IA também é simulada: a chave local é sintética e nada sai da máquina.
+const aiFetch = config.aiTests?.enabled && process.env.GEMINI_API_KEY?.startsWith('dev-local-') ? simulatedGemini(log) : blocked;
+const app = createApp({ db, config, migrations, log, aiFetch, vetsoftFetch: blocked,
+  whatsappFetch: simulatedProvider(config, event => deliver(app, config, event), log), mediaReady: () => archive.prepare(), mediaStore: archive });
 const worker = createChannelWorker({ db, archive, log, config: { ...config, channelProcessing: { ...config.channelProcessing, pollMilliseconds: 500 } } });
 // Somente esta máquina: a porta não fica visível na rede local.
 const server = createHttpServer(app, config);

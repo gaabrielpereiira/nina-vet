@@ -6,6 +6,7 @@ import type { InboxFilter, InboxPage as InboxResult, InboxPreview, Message } fro
 import { displayName, listTimeLabel } from './chat-logic';
 import { useChatSession } from './ChatSession';
 import { Avatar, ChatThread, errorText, messageTypes, Ticks, useVisiblePoll } from './ChatThread';
+import { TypeIcon } from './ChatMedia';
 import { ChatContactPanel } from './ChatContactPanel';
 import { useDebounced } from './usePage';
 import { dateLabel, ErrorNotice, Loading } from './ui';
@@ -24,7 +25,7 @@ function ConversationRow({ item, selected, draft }: { item: InboxPreview; select
     <span className="chat-row-main"><span className="chat-row-top"><strong>{displayName(item.name)}</strong>
       <time dateTime={item.last_message_at} title={dateLabel(item.last_message_at, true)}>{listTimeLabel(item.last_message_at)}</time></span>
     <span className="chat-row-bottom">{draft && !selected ? <span className="chat-preview"><em>Rascunho:</em> {draft}</span> :
-      <span className="chat-preview">{item.last_direction === 'out' && <Ticks status={item.last_status || ''} />}{preview}</span>}
+      <span className="chat-preview">{item.last_direction === 'out' && <Ticks status={item.last_status || ''} />}<TypeIcon type={item.message_type} />{preview}</span>}
       {unread > 0 && <span className="chat-count" aria-label={`${unread} não lidas`}>{unread > 99 ? '99+' : unread}</span>}</span>
     <small className={item.assigned_to_me ? 'mine' : item.assignee ? '' : 'free'}>{item.assigned_to_me ? 'Com você' : item.assignee ? 'Com ' + item.assignee : 'Sem responsável'}</small></span>
   </Link></li>;
@@ -39,7 +40,7 @@ export function InboxPage() {
   const query = useDebounced(search.trim());
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<InboxResult | null>(null);
-  const [access, setAccess] = useState<{ enabled: boolean; writable: boolean } | null>(null);
+  const [access, setAccess] = useState<{ enabled: boolean; writable: boolean; media: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [panel, setPanel] = useState(false);
@@ -52,7 +53,7 @@ export function InboxPage() {
   const load = useCallback(async (signal: AbortSignal) => {
     try {
       const data = await client.inboxConversations(filter, query, offset, signal);
-      if (!signal.aborted) { setPage(data); setAccess({ enabled: data.enabled, writable: data.writable }); setError(null); }
+      if (!signal.aborted) { setPage(data); setAccess({ enabled: data.enabled, writable: data.writable, media: data.media === true }); setError(null); }
     } catch (error) { if (!signal.aborted) setError(errorText(error)); }
   }, [filter, query, offset]);
   useVisiblePoll(load, revision, 4000);
@@ -90,7 +91,7 @@ export function InboxPage() {
       </div>}
     </section>
     {selected && ready ? <ChatThread key={selected} id={selected} writable={access?.writable === true} unread={current?.unread ?? 0} drafts={drafts} outbox={outbox[selected] ?? []}
-      send={text => void sender.send(selected, text)} retry={operationId => void sender.retry(selected, operationId)} discard={operationId => sender.discard(selected, operationId)}
+      media={access?.media === true} send={(text, media) => void sender.send(selected, text, media)} retry={operationId => void sender.retry(selected, operationId)} discard={operationId => sender.discard(selected, operationId)}
       confirm={confirm} panelOpen={panel} togglePanel={() => setPanel(open => !open)} /> :
       <section className="chat-empty"><MessageCircle size={46} aria-hidden="true" /><h2>Escolha uma conversa</h2><p>As mensagens do WhatsApp da clínica aparecem aqui.</p></section>}
     {panel && contact && <ChatContactPanel key={contact} contactId={contact} close={() => setPanel(false)} />}

@@ -12,7 +12,9 @@ export function ChatSessionProvider({ children }: { children: ReactNode }) {
   const [outbox, setOutbox] = useState<Record<string, OutboxItem[]>>({});
   const drafts = useRef(new Map<string, string>());
   const [sender] = useState(() => createOutbox({
-    reply: (conversation, operationId, text) => client.replyInbox(conversation, operationId, text, new AbortController().signal),
+    reply: (conversation, { operationId, text, media }) => media ? client.sendInboxMedia(conversation, operationId, media, text, new AbortController().signal) :
+      client.replyInbox(conversation, operationId, text, new AbortController().signal),
+    released: item => { if (item.media) URL.revokeObjectURL(item.media.url); },
     wait: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
     changed: (conversation, items) => setOutbox(previous => ({ ...previous, [conversation]: items })),
     accepted: inboxChanged,

@@ -65,7 +65,7 @@ test('chat: WhatsApp formatting produces plain tokens, safe links and no partial
 function harness(reply) {
   let next = 0;
   const calls = [], waits = [];
-  const outbox = createOutbox({ reply: async (conversation, id, text) => { calls.push([conversation, id, text]); return reply(calls.length, id, text); },
+  const outbox = createOutbox({ reply: async (conversation, { operationId: id, text }) => { calls.push([conversation, id, text]); return reply(calls.length, id, text); },
     wait: async ms => { waits.push(ms); }, changed() {}, accepted() {}, newId: () => 'op' + ++next });
   return { outbox, calls, waits, state: () => outbox.items('c').map(i => [i.text, i.status]) };
 }
@@ -132,4 +132,38 @@ test('chat outbox: business refusals stop at once and one conversation never blo
   assert.equal(outbox.items('c').length, 2);
   release({ status: 'accepted' }); await slow;
   assert.equal(outbox.pending(), false);
+});
+
+test('chat outbox: files keep their place in the queue, are released once and refused types cannot be retried', async () => {
+  const released = [], sent = [], outcomes = [{ status: 'accepted' }, failure(415, 'MEDIA_UNSUPPORTED'), { status: 'accepted' }];
+  let next = 0;
+  const outbox = createOutbox({ wait: async () => {}, changed() {}, accepted() {}, newId: () => 'op' + ++next, released: item => released.push(item.media.name),
+    reply: async (conversation, item) => { sent.push([item.text, item.media?.name ?? null]); const outcome = outcomes[sent.length - 1]; if (outcome instanceof Error) throw outcome; return outcome; } });
+  const file = name => ({ name, blob: new Blob(['x']), kind: 'image', voice: false, url: 'blob:' + name });
+  await Promise.all([outbox.send('c', 'legenda', file('a')), outbox.send('c', '', file('b')), outbox.send('c', 'texto')]);
+  assert.deepEqual(sent, [['legenda', 'a'], ['', 'b'], ['texto', null]]);
+  assert.deepEqual(outbox.items('c').map(i => [i.status, i.final ?? false]), [['accepted', false], ['failed', true], ['accepted', false]]);
+  await outbox.retry('c', 'op2');
+  assert.equal(sent.length, 3);
+  assert.deepEqual(released, []);
+  outbox.confirm('c', [{ operation_id: 'op1' }]);
+  assert.deepEqual(released, ['a']);
+  outbox.discard('c', 'op2');
+  assert.deepEqual(released, ['a', 'b']);
+  outbox.confirm('c', [{ operation_id: 'op3' }]);
+  assert.deepEqual([outbox.items('c').length, released.length], [0, 2]);
+});
+
+test('chat media: the browser classifies by extension, explains refusals and scales without enlarging', async () => {
+  const { classify, durationLabel, fitWithin, MediaError, sizeLabel } = await import('../src/native/media-prepare.ts');
+  for (const [name, type, kind] of [['a.JPG', '', 'image'], ['x.heic', 'image/heic', 'image'], ['v.mp4', 'video/mp4', 'video'], ['nota.ogg', '', 'audio'], ['Exame.PDF', '', 'document'], ['', 'image/png', 'image'], ['r.docx', '', 'document'], ['IMG_01.MOV', '', 'video'], ['v', 'video/quicktime', 'video'], ['IMG.HEIC', '', 'image']]) {
+    assert.equal(classify(name, type), kind, name);
+  }
+  for (const [name, type] of [['v.mkv', 'video/x-matroska'], ['v.avi', 'video/avi'], ['a.exe', ''], ['a.svg', 'image/svg+xml'], ['a.html', 'text/html'], ['a.docm', ''], ['a.zip', ''], ['', '']]) assert.throws(() => classify(name, type), MediaError, name);
+  assert.deepEqual(fitWithin(3200, 2400, 2560), { width: 2560, height: 1920 });
+  assert.deepEqual(fitWithin(1000, 4000, 2000), { width: 500, height: 2000 });
+  assert.deepEqual(fitWithin(300, 200, 2560), { width: 300, height: 200 });
+  assert.deepEqual(fitWithin(9000, 1, 100), { width: 100, height: 1 });
+  assert.deepEqual([durationLabel(0), durationLabel(65.9), durationLabel(600)], ['0:00', '1:05', '10:00']);
+  assert.deepEqual([sizeLabel(10), sizeLabel(2048), sizeLabel(5 * 1048576)], ['1 KB', '2 KB', '5 MB']);
 });

@@ -147,3 +147,16 @@ test('native client: VetSoft verification sends no credentials and accepts only 
  assert.equal(calls[1].url,'https://api.nina.example.com/v1/integrations/vetsoft/check');assert.deepEqual(JSON.parse(calls[1].options.body),{});assert.equal(calls[1].options.credentials,'include');assert.equal(calls[1].options.signal,signal);
  for(const patch of [{authenticated:false},{mode:'write'},{patient_sync_enabled:true},{appointment_writes_enabled:true},{sample_count:6},{checked_at:'invalid'},{elapsed_ms:-1}])await assert.rejects(createNativeClient('https://api.nina.example.com',async()=>Response.json({...result,...patch})).checkVetsoft(),{code:'INVALID_RESPONSE'});
 });
+
+test('native client: files go as a form without a fixed content type, so the boundary is set by the browser', async () => {
+  const calls = [];
+  const client = createNativeClient('https://api.nina.example.com', async (url, options) => { calls.push({ url, options }); return Response.json({ status: 'accepted' }); });
+  const signal = new AbortController().signal;
+  await client.sendInboxMedia('id/1', 'op', { blob: new Blob(['x'], { type: 'image/jpeg' }), name: 'foto.jpg', voice: false }, 'legenda', signal);
+  await client.sendInboxMedia('id', 'op2', { blob: new Blob(['x']), name: 'g.webm', voice: true }, '', signal);
+  assert.equal(calls[0].url, 'https://api.nina.example.com/v1/inbox/conversations/id%2F1/media');
+  assert.deepEqual([calls[0].options.method, calls[0].options.credentials, calls[0].options.signal, calls[0].options.headers], ['POST', 'include', signal, {}]);
+  assert.deepEqual([...calls[0].options.body.keys()], ['operation_id', 'caption', 'file']);
+  assert.equal(calls[0].options.body.get('file').name, 'foto.jpg');
+  assert.deepEqual([...calls[1].options.body.keys()], ['operation_id', 'voice', 'file']);
+});

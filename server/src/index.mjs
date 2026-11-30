@@ -18,7 +18,7 @@ try {
   const archive=config.media.enabled?createMediaArchive({...config.media,accountId:config.zernio.accountId,apiKey:config.zernio.apiKey}):null;
   if(archive)await archive.prepare();
   const channelWorker=createChannelWorker({db,config,archive,log});
-  const server = createHttpServer(createApp({ db, config, migrations, log,mediaReady:()=>archive?.prepare() }), config);
+  const server = createHttpServer(createApp({ db, config, migrations, log, mediaReady:()=>archive?.prepare(), mediaStore:archive }), config);
   server.on('error', async error => {
     console.error(JSON.stringify({ event: 'server_failed', code: error.code ?? 'SERVER_ERROR' }));
     await emailWorker.stop();

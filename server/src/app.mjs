@@ -9,19 +9,21 @@ import { createClinicWriter } from './clinic-writes.mjs';
 import { createAiTests } from './ai-tests.mjs';
 import { createAiRehearsals } from './ai-rehearsals.mjs';
 import { createAgentSettings } from './agent-settings.mjs';
+import { createAgentStudio } from './agent-studio.mjs';
 import { createVetsoftReadOnly } from './vetsoft-read-only.mjs';
 import { createZernioWebhook } from './zernio-webhook.mjs';
 import { createChannelFiles } from './channel-files.mjs';
 import { createWhatsAppPilot } from './whatsapp-pilot.mjs';
 import { createStaffInbox } from './staff-inbox.mjs';
+import { MAX_UPLOAD_BYTES } from './outbound-media.mjs';
 
 const MAX_BODY_BYTES = 16 * 1024;
 
-async function jsonBody(request) {
+async function jsonBody(request, limit = MAX_BODY_BYTES) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new ApiError(415, 'JSON_REQUIRED', 'Envie os dados em JSON.');
   }
-  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES) {
+  if (Number(request.headers.get('content-length')) > limit) {
     throw new ApiError(413, 'BODY_TOO_LARGE', 'Conteúdo muito grande.');
   }
   const reader = request.body?.getReader();
@@ -33,7 +35,7 @@ async function jsonBody(request) {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         throw new ApiError(413, 'BODY_TOO_LARGE', 'Conteúdo muito grande.');
       }
       chunks.push(Buffer.from(value));
@@ -45,7 +47,31 @@ async function jsonBody(request) {
   }
 }
 
-export function createApp({ db, config, migrations, log = () => {}, aiFetch = fetch, vetsoftFetch = fetch, whatsappFetch = fetch, mediaReady = async()=>true }) {
+// The whole body is bounded before parsing: one file plus small text fields.
+async function formBody(request) {
+  const type = request.headers.get('content-type') ?? '';
+  if (!/^multipart\/form-data;\s*boundary=/i.test(type)) throw new ApiError(415, 'FORM_REQUIRED', 'Envie o arquivo em um formulário.');
+  const maximum = MAX_UPLOAD_BYTES + 16 * 1024;
+  const tooLarge = () => new ApiError(413, 'MEDIA_TOO_LARGE', 'O arquivo é muito grande.');
+  if (Number(request.headers.get('content-length')) > maximum) throw tooLarge();
+  const reader = request.body?.getReader();
+  if (!reader) throw new ApiError(400, 'INVALID_FORM', 'Formulário inválido.');
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maximum) throw tooLarge();
+      chunks.push(Buffer.from(value));
+    }
+  } finally { reader.releaseLock(); }
+  try { return await new Response(Buffer.concat(chunks), { headers: { 'content-type': type } }).formData(); }
+  catch { throw new ApiError(400, 'INVALID_FORM', 'Formulário inválido.'); }
+}
+
+export function createApp({ db, config, migrations, log = () => {}, aiFetch = fetch, vetsoftFetch = fetch, whatsappFetch = fetch, mediaReady = async()=>true, mediaStore = null }) {
   const auth = createAuth(db, config);
   const recovery = createPasswordRecovery(db, config);
   const clinic = createClinic(db, auth, {mediaEnabled:config.media?.enabled===true});
@@ -53,9 +79,10 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
   const aiTests = createAiTests(db, auth, config, aiFetch, log);
   const aiRehearsals = createAiRehearsals(db, auth, config, aiFetch, log);
   const agentSettings = createAgentSettings(db, auth);
+  const agentStudio = createAgentStudio(db, auth, config, aiFetch, log);
   const vetsoftReadOnly = createVetsoftReadOnly(db, auth, config, vetsoftFetch, log);
   const whatsappPilot = createWhatsAppPilot(db, auth, config, whatsappFetch, log);
-  const staffInbox = createStaffInbox(db, auth, config, whatsappFetch, log);
+  const staffInbox = createStaffInbox(db, auth, config, whatsappFetch, log, mediaStore);
   const zernioWebhook = createZernioWebhook(db, config.zernio, log);
   const channelFiles = createChannelFiles(db,auth,config);
   return async function handle(request) {
@@ -120,7 +147,7 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
           if (!config.staffInbox?.enabled) optionalVersions.push('0009_staff_inbox.sql');
           // A missing chat migration or grant only disables the chat (see staff-inbox).
           // The container health check uses this route: login and clinic stay up.
-          optionalVersions.push('0010_chat.sql');
+          optionalVersions.push('0010_chat.sql','0011_chat_media.sql','0012_agent_studio.sql');
           if (await checkSchema(db, migrations, optionalVersions)) {
             if(config.media?.enabled){
               await mediaReady();
@@ -184,10 +211,19 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
       if (path === '/v1/ai/tests') return respond(await aiTests(request, () => jsonBody(request)));
       if (path === '/v1/ai/rehearsals') return respond(await aiRehearsals(request, () => jsonBody(request)));
       if (path === '/v1/agent/settings' && request.method === 'GET') return respond(await agentSettings(request));
+      // Configuração completa da Nina: até 600 KB (prompt, skills e horários).
+      const configBody = () => jsonBody(request, 600 * 1024);
+      if (path === '/v1/agent/studio' && request.method === 'GET') return respond(await agentStudio.overview(request));
+      if (path === '/v1/agent/studio/draft' && request.method === 'POST') return respond(await agentStudio.saveDraft(request, await configBody()));
+      if (path === '/v1/agent/studio/publish' && request.method === 'POST') return respond(await agentStudio.publish(request, await jsonBody(request)));
+      if (path === '/v1/agent/studio/restore' && request.method === 'POST') return respond(await agentStudio.restore(request, await jsonBody(request)));
+      const agentVersion = path.match(/^\/v1\/agent\/studio\/versions\/([^/]+)$/);
+      if (agentVersion && request.method === 'GET') return respond(await agentStudio.version(request, agentVersion[1]));
+      if (path === '/v1/agent/simulate' && request.method === 'POST') return respond(await agentStudio.simulate(request, await configBody()));
       if ((path === '/v1/integrations/vetsoft' && request.method === 'GET') ||
           (path === '/v1/integrations/vetsoft/check' && request.method === 'POST')) return respond(await vetsoftReadOnly(request, () => jsonBody(request)));
-      const inboxPath = path.match(/^\/v1\/inbox\/conversations(?:\/([^/]+)(?:\/(assume|release|reply|read))?)?$/);
-      if (inboxPath) return respond(await staffInbox(request, inboxPath[1], inboxPath[2], () => jsonBody(request)));
+      const inboxPath = path.match(/^\/v1\/inbox\/conversations(?:\/([^/]+)(?:\/(assume|release|reply|read|media))?)?$/);
+      if (inboxPath) return respond(await staffInbox(request, inboxPath[1], inboxPath[2], () => jsonBody(request), () => formBody(request)));
       if (request.method === 'GET' && path === '/v1/inbox/unread') return respond(await staffInbox(request, null, 'unread'));
       const pilotContact = path.match(/^\/v1\/clinic\/contacts\/([^/]+)\/whatsapp-pilot$/);
       if (pilotContact) return respond(await whatsappPilot(request, pilotContact[1], () => jsonBody(request)));
@@ -201,7 +237,8 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.retryAfter) headers.set('retry-after', String(error.retryAfter));
-        return respond({ error: { code: error.code, message: error.message }, request_id: requestId }, error.status);
+        return respond({ error: { code: error.code, message: error.message, ...(error.problems ? { problems: error.problems.slice(0, 50) } : {}),
+          ...(error.current ? { current: error.current } : {}) }, request_id: requestId }, error.status);
       }
       // Never include SQL, passwords, tokens, request bodies or database URLs in logs.
       log({ event: 'request_failed', request_id: requestId, code: error.code ?? 'INTERNAL_ERROR' });

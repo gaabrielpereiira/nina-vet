@@ -11,6 +11,34 @@ export interface AgentSettings {
   source_automation_active: boolean; source_auto_response_enabled: boolean; source_model_mode: string;
   source_business_hours_end: string; review_notes: string[];
 }
+export interface AgentInterval { start: string; end: string }
+export interface AgentDay { open: boolean; intervals: AgentInterval[] }
+export interface AgentSkill { id: string; title: string; when: string; content: string; enabled: boolean }
+export type AgentActionKey = 'handoff' | 'prices' | 'appointment' | 'reschedule' | 'cancellation';
+export interface AgentConfig {
+  schema: 1;
+  identity: { assistant_name: string; company_name: string; tone: 'acolhedor' | 'profissional' | 'descontraido'; emojis: 'nunca' | 'poucos' | 'livre' };
+  prompt: string;
+  skills: AgentSkill[];
+  actions: Record<AgentActionKey, { enabled: boolean; rules: string }>;
+  schedule: { timezone: 'America/Sao_Paulo'; week: AgentDay[]; exceptions: (AgentDay & { date: string; label: string })[];
+    outside: 'reply' | 'message' | 'silent'; outside_message: string };
+  behavior: { reply_length: 'curta' | 'media' | 'longa'; split_messages: boolean; delay_min: number; delay_max: number };
+}
+export interface AgentStudioVersion { version: number; note: string; published_at: string; published_by: string; payload_sha256: string }
+export interface AgentStudio {
+  available: boolean; writable: boolean; automatic_replies_enabled: false; appointment_actions_enabled: false;
+  simulator?: { enabled: boolean; model: string };
+  draft?: { payload: AgentConfig; revision: number; based_on: number | null; updated_at: string; updated_by: string } | null;
+  published?: (AgentStudioVersion & { payload: AgentConfig }) | null;
+  changed?: string[]; versions?: AgentStudioVersion[]; procedures?: { active: number; priced: number };
+}
+export interface AgentSimulation {
+  simulated: true; outbound_messages: 0; clinical_writes: 0; provider_called: boolean; reply: string | null; parts: string[];
+  note?: string; model?: string; elapsed_ms?: number; schedule: { open: boolean; label: string; special: string | null; date: string; time: string };
+  skills_used: { id: string; title: string }[];
+  action: { name: string; title: string; details: Record<string, string | boolean>; warnings: string[] } | null;
+}
 export interface AgentSettingsResponse { configured: boolean; settings: AgentSettings | null;
   imported_at: string | null; payload_sha256: string | null; automatic_replies_enabled: false; appointment_actions_enabled: false }
 export interface VetsoftConnectionStatus { enabled: boolean; mode: 'read_only'; patient_sync_enabled: false; appointment_writes_enabled: false }
@@ -51,7 +79,7 @@ export interface InboxPreview extends InboxConversation {
   last_message_at: string; preview: string | null; message_type: string | null;
   last_direction: 'in' | 'out' | null; last_status: string | null; unread: number;
 }
-export interface InboxPage extends Page<InboxPreview> { enabled: boolean; writable: boolean }
+export interface InboxPage extends Page<InboxPreview> { enabled: boolean; writable: boolean; media: boolean }
 export interface InboxCursor { at: string; id: string }
 export interface InboxThread {
   conversation: InboxConversation & { blocked: boolean; reply_until: string | null; phone: string | null };
@@ -74,6 +102,9 @@ const messages: Record<string, string> = {
   INBOX_OWNERSHIP: 'A conversa mudou de responsável. Atualize e confira antes de responder.',
   INBOX_BLOCKED: 'Este contato está bloqueado.',
   INBOX_WINDOW: 'A janela para responder pelo WhatsApp encerrou.',
+  INBOX_MEDIA_DISABLED: 'O envio de arquivos ainda não está liberado.',
+  MEDIA_UNSUPPORTED: 'O WhatsApp não aceita este tipo de arquivo.',
+  MEDIA_TOO_LARGE: 'O arquivo passou do tamanho permitido.',
   INBOX_BUSY: 'Aguarde alguns segundos antes de enviar outra mensagem.',
   PILOT_REPLY_UNAVAILABLE: 'Esta conversa de teste não está disponível. Atualize as mensagens.',
   PILOT_REPLY_INVALID: 'Escreva uma mensagem de até 1.000 caracteres.',
@@ -104,13 +135,20 @@ const messages: Record<string, string> = {
   WEAK_PASSWORD: 'Use uma senha com pelo menos 12 caracteres.',
   NOT_FOUND: 'Cadastro não encontrado.',
   UNAUTHENTICATED: 'Sua sessão terminou. Entre novamente.',
+  INVALID_AGENT_CONFIG: 'Confira os dados e tente novamente.',
 };
+export interface ConfigProblem { field: string; message: string }
 export class ClientError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string) {
-    super(messages[code] ?? 'Não foi possível concluir. Tente novamente.');
+  problems: ConfigProblem[];
+  constructor(status: number, code: string, detail: { message?: unknown; problems?: unknown } = {}) {
+    // Na área Agente & IA, a mensagem do servidor diz o que corrigir e quem salvou antes.
+    const own = code.startsWith('AGENT_') && typeof detail.message === 'string' ? detail.message : null;
+    super(own ?? messages[code] ?? 'Não foi possível concluir. Tente novamente.');
     this.status = status; this.code = code;
+    this.problems = Array.isArray(detail.problems) ? detail.problems.filter((item): item is ConfigProblem =>
+      typeof item?.field === 'string' && typeof item?.message === 'string').slice(0, 50) : [];
   }
 }
 
@@ -121,13 +159,14 @@ export function createNativeClient(base: string, fetcher: typeof fetch = fetch) 
     throw new Error('Invalid Nina API origin');
   }
   let expired: (() => void) | undefined;
-  async function request<T>(path: string, options: { body?: object; signal?: AbortSignal; protected?: boolean } = {}): Promise<T> {
+  async function request<T>(path: string, options: { body?: object; form?: FormData; signal?: AbortSignal; protected?: boolean } = {}): Promise<T> {
     let response: Response;
     try {
-      response = await fetcher(url.origin + path, { method: options.body ? 'POST' : 'GET',
+      response = await fetcher(url.origin + path, { method: options.body || options.form ? 'POST' : 'GET',
         credentials: 'include', cache: 'no-store', signal: options.signal,
         headers: options.body ? { 'content-type': 'application/json' } : {},
-        ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
+        // O navegador define o content-type do formulário, com o separador.
+        ...(options.form ? { body: options.form } : options.body ? { body: JSON.stringify(options.body) } : {}) });
     } catch (error) {
       if (options.signal?.aborted) throw error;
       throw new ClientError(0, 'NETWORK_ERROR');
@@ -136,10 +175,9 @@ export function createNativeClient(base: string, fetcher: typeof fetch = fetch) 
     let body: unknown;
     try { body = await response.json(); } catch { throw new ClientError(response.status, 'INVALID_RESPONSE'); }
     if (!response.ok) {
-      const code = typeof body === 'object' && body !== null && 'error' in body &&
-        typeof body.error === 'object' && body.error !== null && 'code' in body.error && typeof body.error.code === 'string'
-        ? body.error.code : 'REQUEST_FAILED';
-      throw new ClientError(response.status, code);
+      const error = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'object' && body.error !== null
+        ? body.error as { code?: unknown; message?: unknown; problems?: unknown } : {};
+      throw new ClientError(response.status, typeof error.code === 'string' ? error.code : 'REQUEST_FAILED', error);
     }
     return body as T;
   }
@@ -164,6 +202,25 @@ export function createNativeClient(base: string, fetcher: typeof fetch = fetch) 
         data.patient_sync_enabled !== false || data.appointment_writes_enabled !== false || !Number.isInteger(data.sample_count) ||
         data.sample_count < 0 || data.sample_count > 5 || typeof data.checked_at !== 'string' || !Number.isFinite(Date.parse(data.checked_at)) ||
         !Number.isFinite(data.elapsed_ms) || data.elapsed_ms < 0) throw new ClientError(502, 'INVALID_RESPONSE');
+      return data;
+    },
+    agentStudio: async (signal?: AbortSignal) => {
+      const data = await request<AgentStudio>('/v1/agent/studio', { signal, protected: true });
+      if (!data || typeof data.available !== 'boolean' || data.automatic_replies_enabled !== false || data.appointment_actions_enabled !== false ||
+        (data.available && (typeof data.draft?.revision !== 'number' || typeof data.draft.payload !== 'object' || !Array.isArray(data.versions)))) throw new ClientError(502, 'INVALID_RESPONSE');
+      return data;
+    },
+    saveAgentDraft: (revision: number, payload: AgentConfig, signal?: AbortSignal) =>
+      request<{ revision: number; updated_at: string }>('/v1/agent/studio/draft', { body: { revision, payload }, signal, protected: true }),
+    publishAgent: (revision: number, note: string, signal?: AbortSignal) =>
+      request<{ version: number; revision: number }>('/v1/agent/studio/publish', { body: { revision, note }, signal, protected: true }),
+    restoreAgentVersion: (revision: number, version: number, signal?: AbortSignal) =>
+      request<{ revision: number; payload: AgentConfig }>('/v1/agent/studio/restore', { body: { revision, version }, signal, protected: true }),
+    agentVersion: (version: number, signal?: AbortSignal) =>
+      request<AgentStudioVersion & { payload: AgentConfig }>('/v1/agent/studio/versions/' + Math.trunc(version), { signal, protected: true }),
+    simulateAgent: async (body: { source: 'editing' | 'published'; payload: AgentConfig | null; at: string | null; messages: { from: 'tutor' | 'nina'; text: string }[] }, signal?: AbortSignal) => {
+      const data = await request<AgentSimulation>('/v1/agent/simulate', { body, signal, protected: true });
+      if (!data || data.simulated !== true || data.outbound_messages !== 0 || !Array.isArray(data.parts) || !Array.isArray(data.skills_used)) throw new ClientError(502, 'INVALID_RESPONSE');
       return data;
     },
     agentSettings: async (signal?: AbortSignal) => {
@@ -248,6 +305,14 @@ export function createNativeClient(base: string, fetcher: typeof fetch = fetch) 
     inboxUnread: (signal: AbortSignal) => request<{ enabled: boolean; conversations: number }>('/v1/inbox/unread', { signal, protected:true }),
     readInbox: (id: string, message_id: string, signal: AbortSignal) =>
       request<{ status: 'ok' }>('/v1/inbox/conversations/' + encodeURIComponent(id) + '/read', { body:{ message_id }, signal, protected:true }),
+    sendInboxMedia: (id: string, operation_id: string, media: { blob: Blob; name: string; voice: boolean }, caption: string, signal: AbortSignal) => {
+      const form = new FormData();
+      form.set('operation_id', operation_id);
+      if (caption) form.set('caption', caption);
+      if (media.voice) form.set('voice', 'true');
+      form.set('file', media.blob, media.name);
+      return request<{ status: InboxSendStatus }>('/v1/inbox/conversations/' + encodeURIComponent(id) + '/media', { form, signal, protected:true });
+    },
     whatsAppPilot: (id: string, signal?: AbortSignal) => request<WhatsAppPilotState>(
       '/v1/clinic/contacts/' + encodeURIComponent(id) + '/whatsapp-pilot', { signal, protected: true }),
     sendWhatsAppPilot: (id: string, inboundId: string, message: string, signal?: AbortSignal) => request<WhatsAppPilotState>(

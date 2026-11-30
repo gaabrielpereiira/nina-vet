@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertCircle, ArrowDown, ArrowLeft, Check, CheckCheck, Clock, Info, RotateCw, Send, Smile, UserCheck, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MutableRefObject } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertCircle, ArrowDown, ArrowLeft, Check, CheckCheck, Clock, FileText, Image, Info, Mic, Paperclip, RotateCw, Send, Smile, UserCheck, X } from 'lucide-react';
 import { client } from './client';
 import type { Message } from './api-client';
-import { appendOlder, avatarTone, buildTimeline, composerState, displayName, firstUnreadId, mergeThread, richText, timeLabel, type LoadedThread, type OutboxItem } from './chat-logic';
+import { appendOlder, avatarTone, buildTimeline, composerState, displayName, firstUnreadId, mergeThread, richText, timeLabel, viewerItems, type LoadedThread, type OutboxItem } from './chat-logic';
 import { inboxChanged } from './ChatSession';
-import { Attachment } from './MessageHistory';
+import { stopAudio } from './ChatAudio';
+import { ChatAttachment, LocalMedia, MediaPreview, PreparingBar, VoiceBar, type Preparation } from './ChatMedia';
+import { ChatViewer } from './ChatViewer';
+import { acceptDocuments, acceptMedia, canRecord, classify, MAX_FILES, prepareFile, startVoice, type PreparedMedia, type VoiceRecording } from './media-prepare';
 import { dateLabel, ErrorNotice, Loading } from './ui';
 
 export const messageTypes: Record<string, string> = { audio: 'Áudio', image: 'Imagem', video: 'Vídeo', document: 'Documento' };
@@ -52,35 +55,68 @@ function RichText({ text }: { text: string }) {
       token.kind === 'italic' ? <em key={index}>{token.value}</em> : token.kind === 'strike' ? <s key={index}>{token.value}</s> :
         token.kind === 'code' ? <code key={index}>{token.value}</code> : token.value)}</p>;
 }
-function Bubble({ message, first }: { message: Message; first: boolean }) {
+const authorLabel = (message: Message) => message.author || teamAuthors[message.from_type] || 'Equipe';
+function Bubble({ message, first, loaded, open }: { message: Message; first: boolean; loaded: () => void; open: (id: string) => void }) {
   const inbound = message.from_type === 'user';
   return <li className={'chat-bubble ' + (inbound ? 'in' : 'out') + (first ? ' first' : '')}>
-    <span className="sr-only">{inbound ? 'Tutor' : message.author || teamAuthors[message.from_type] || 'Equipe'}:</span>
-    {!inbound && first && <span className="chat-author" aria-hidden="true">{message.author || teamAuthors[message.from_type] || 'Equipe'}</span>}
-    {message.attachments?.map(file => <Attachment key={`${file.position}:${file.id}`} file={file} />)}
+    <span className="sr-only">{inbound ? 'Tutor' : authorLabel(message)}:</span>
+    {!inbound && first && <span className="chat-author" aria-hidden="true">{authorLabel(message)}</span>}
+    {message.attachments?.map(file => <ChatAttachment key={`${file.position}:${file.id}`} file={file} loaded={loaded} open={open} />)}
     {message.content ? <RichText text={message.content} /> : !message.attachments?.length ? <p className="chat-text muted">{messageTypes[message.type] || 'Mensagem'}</p> : null}
     <span className="chat-meta"><time dateTime={message.sent_at} title={dateLabel(message.sent_at, true)}>{timeLabel(message.sent_at)}</time>{!inbound && <Ticks status={message.status} />}</span>
   </li>;
 }
-function OutboxBubble({ item, retry, discard }: { item: OutboxItem; retry: () => void; discard: () => void }) {
+function OutboxBubble({ item, retry, discard, loaded }: { item: OutboxItem; retry: () => void; discard: () => void; loaded: () => void }) {
   const waiting = item.status === 'queued' || item.status === 'sending';
   const problem = item.status === 'failed' ? item.error || 'Não foi possível enviar.' :
     item.status === 'rejected' ? 'O WhatsApp recusou esta mensagem.' :
       item.status === 'uncertain' ? 'Sem confirmação de envio. Confira no WhatsApp antes de repetir.' : null;
-  return <li className={'chat-bubble out first' + (problem ? ' problem' : '')}>
-    <RichText text={item.text} />
+  return <li className={'chat-bubble out first' + (problem ? ' problem' : '') + (waiting && item.media ? ' uploading' : '')}>
+    {item.media && <LocalMedia media={item.media} loaded={loaded} />}
+    {item.text && <RichText text={item.text} />}
     <span className="chat-meta"><time dateTime={item.createdAt}>{timeLabel(item.createdAt)}</time>
       {waiting ? <span className="chat-ticks" role="img" aria-label="Enviando" title="Enviando"><Clock size={13} /></span> : <Ticks status={problem ? 'failed' : 'sent'} title={item.status === 'uncertain' ? 'Sem confirmação' : problem ? 'Não enviada' : undefined} />}</span>
     {problem && <div className="chat-problem" role="alert"><span>{problem}</span>
-      {item.status !== 'uncertain' && <button type="button" onClick={retry}><RotateCw size={13} aria-hidden="true" /> Tentar de novo</button>}
+      {item.status !== 'uncertain' && !item.final && <button type="button" onClick={retry}><RotateCw size={13} aria-hidden="true" /> Tentar de novo</button>}
       <button type="button" onClick={discard}><X size={13} aria-hidden="true" /> Descartar</button></div>}
   </li>;
 }
 
-function Composer({ name, drafts, id, hint, busy, send }: { name: string; drafts: MutableRefObject<Map<string, string>>; id: string;
-  hint: string | null; busy: boolean; send: (text: string) => Promise<boolean> }) {
+function Composer({ name, drafts, id, hint, busy, send, media, addFiles, sendVoice, fail }: { name: string; drafts: MutableRefObject<Map<string, string>>; id: string;
+  hint: string | null; busy: boolean; send: (text: string) => Promise<boolean>; media: boolean; addFiles: (files: File[]) => void;
+  sendVoice: (media: PreparedMedia) => Promise<boolean>; fail: (message: string | null) => void }) {
   const [draft, setDraft] = useState(() => drafts.current.get(id) ?? '');
   const [picker, setPicker] = useState(false);
+  const [attach, setAttach] = useState(false);
+  const [recording, setRecording] = useState<VoiceRecording | null>(null);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const photos = useRef<HTMLInputElement>(null);
+  const documents = useRef<HTMLInputElement>(null);
+  const active = useRef<VoiceRecording | null>(null);
+  const mounted = useRef(true);
+  // Sair da conversa encerra a gravação e libera o microfone.
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; active.current?.cancel(); active.current = null; }; }, []);
+  const record = async () => {
+    if (voiceBusy) return;
+    setVoiceBusy(true); fail(null); setPicker(false); setAttach(false); stopAudio();
+    try {
+      const started = await startVoice();
+      if (!mounted.current) return started.cancel();
+      active.current = started; setRecording(started);
+    } catch (error) { fail(errorText(error)); }
+    finally { if (mounted.current) setVoiceBusy(false); }
+  };
+  const stopVoice = () => { active.current = null; setRecording(null); };
+  const finishVoice = async () => {
+    if (!recording || voiceBusy) return;
+    setVoiceBusy(true);
+    try {
+      const voice = await recording.finish();
+      active.current = null;
+      if (!await sendVoice(voice)) URL.revokeObjectURL(voice.url);
+    } catch (error) { fail(errorText(error)); }
+    finally { if (mounted.current) { stopVoice(); setVoiceBusy(false); } }
+  };
   const field = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLFormElement>(null);
   const change = (value: string) => { setDraft(value); if (value) drafts.current.set(id, value); else drafts.current.delete(id); };
@@ -92,18 +128,18 @@ function Composer({ name, drafts, id, hint, busy, send }: { name: string; drafts
   }, [draft]);
   useEffect(() => { if (window.matchMedia('(pointer: fine)').matches) field.current?.focus(); }, [id]);
   useEffect(() => {
-    if (!picker) return;
-    const close = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setPicker(false); };
+    if (!picker && !attach) return;
+    const close = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) { setPicker(false); setAttach(false); } };
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
-  }, [picker]);
+  }, [picker, attach]);
   const submit = async () => {
     const text = draft.trim();
     if (!text || busy) return;
     if (await send(text)) { change(''); setPicker(false); field.current?.focus(); }
   };
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Escape') setPicker(false);
+    if (event.key === 'Escape') { setPicker(false); setAttach(false); }
     // No teclado do celular, Enter continua quebrando a linha.
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || window.matchMedia('(pointer: coarse)').matches) return;
     event.preventDefault();
@@ -119,18 +155,26 @@ function Composer({ name, drafts, id, hint, busy, send }: { name: string; drafts
   return <form ref={box} className="chat-composer" onSubmit={event => { event.preventDefault(); void submit(); }}>
     {picker && <div className="chat-emojis" role="group" aria-label="Emojis">{emojis.map(emoji => <button key={emoji} type="button" onClick={() => insert(emoji)}>{emoji}</button>)}</div>}
     {hint && <p className="chat-composer-hint">{hint}</p>}
-    <div className="chat-composer-row">
-      <button type="button" className="chat-icon" aria-label="Emojis" aria-expanded={picker} onClick={() => setPicker(open => !open)}><Smile size={22} aria-hidden="true" /></button>
+    {attach && <div className="chat-attach" role="group" aria-label="Anexar">
+      <button type="button" onClick={() => photos.current?.click()}><Image size={19} aria-hidden="true" /> Fotos e vídeos</button>
+      <button type="button" onClick={() => documents.current?.click()}><FileText size={19} aria-hidden="true" /> Documento ou áudio</button></div>}
+    {[[photos, acceptMedia], [documents, acceptDocuments]].map(([input, accept]) => <input key={accept as string} ref={input as typeof photos} type="file" multiple hidden accept={accept as string}
+      onChange={event => { setAttach(false); addFiles([...event.target.files ?? []]); event.target.value = ''; }} />)}
+    {recording ? <VoiceBar recording={recording} busy={voiceBusy || busy} cancel={() => { stopAudio(); recording.cancel(); stopVoice(); }} finish={() => void finishVoice()} fail={fail} /> : <div className="chat-composer-row">
+      <button type="button" className="chat-icon" aria-label="Emojis" aria-expanded={picker} onClick={() => { setPicker(open => !open); setAttach(false); }}><Smile size={22} aria-hidden="true" /></button>
+      {media && <button type="button" className="chat-icon" aria-label="Anexar arquivo" aria-expanded={attach} onClick={() => { setAttach(open => !open); setPicker(false); }}><Paperclip size={21} aria-hidden="true" /></button>}
       <label className="sr-only" htmlFor="chat-draft">Mensagem para {name}</label>
-      <textarea id="chat-draft" ref={field} rows={1} maxLength={4000} placeholder="Digite uma mensagem" value={draft} onChange={event => change(event.target.value)} onKeyDown={keys} />
-      <button type="submit" className="chat-send" aria-label="Enviar mensagem" disabled={!draft.trim() || busy}><Send size={19} aria-hidden="true" /></button>
-    </div>
+      <textarea id="chat-draft" ref={field} rows={1} maxLength={4000} placeholder="Digite uma mensagem" value={draft} onChange={event => change(event.target.value)} onKeyDown={keys}
+        onPaste={event => { const files = [...event.clipboardData.files]; if (media && files.length) { event.preventDefault(); addFiles(files); } }} />
+      {media && !draft.trim() && canRecord() ? <button type="button" className="chat-send" aria-label="Gravar mensagem de voz" disabled={busy || voiceBusy} onClick={() => void record()}><Mic size={20} aria-hidden="true" /></button> :
+        <button type="submit" className="chat-send" aria-label="Enviar mensagem" disabled={!draft.trim() || busy}><Send size={19} aria-hidden="true" /></button>}
+    </div>}
   </form>;
 }
 
-export function ChatThread({ id, writable, unread, drafts, outbox, send, retry, discard, confirm, panelOpen, togglePanel }: {
-  id: string; writable: boolean; unread: number; drafts: MutableRefObject<Map<string, string>>; outbox: OutboxItem[];
-  send: (text: string) => void; retry: (operationId: string) => void; discard: (operationId: string) => void;
+export function ChatThread({ id, writable, media, unread, drafts, outbox, send, retry, discard, confirm, panelOpen, togglePanel }: {
+  id: string; writable: boolean; media: boolean; unread: number; drafts: MutableRefObject<Map<string, string>>; outbox: OutboxItem[];
+  send: (text: string, media?: PreparedMedia) => void; retry: (operationId: string) => void; discard: (operationId: string) => void;
   confirm: (messages: Message[]) => void; panelOpen: boolean; togglePanel: () => void;
 }) {
   const [thread, setThread] = useState<LoadedThread | null>(null);
@@ -139,6 +183,13 @@ export function ChatThread({ id, writable, unread, drafts, outbox, send, retry, 
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'owner' | 'history' | null>(null);
   const [away, setAway] = useState(false);
+  const [pending, setPending] = useState<PreparedMedia[]>([]);
+  const [preparing, setPreparing] = useState<Preparation | null>(null);
+  const preparation = useRef<AbortController | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const waiting = useRef<PreparedMedia[]>([]);
+  waiting.current = pending;
+  useEffect(() => () => { preparation.current?.abort(); waiting.current.forEach(item => URL.revokeObjectURL(item.url)); }, []);
   const [arrived, setArrived] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [unreadId, setUnreadId] = useState<string | null>(null);
@@ -218,6 +269,48 @@ export function ChatThread({ id, writable, unread, drafts, outbox, send, retry, 
     setRevision(n => n + 1); inboxChanged();
   });
   const timeline = useMemo(() => buildTimeline(messages, unreadId), [messages, unreadId]);
+  // Fotos carregam depois do texto; quem está no fim continua no fim.
+  const settle = useCallback(() => { const box = scroller.current; if (box && pinned.current) box.scrollTop = box.scrollHeight; }, []);
+  const addFiles = async (files: File[]) => {
+    if (!files.length) return;
+    if (preparation.current) return setActionError('Aguarde terminar de preparar o arquivo atual.');
+    const controller = preparation.current = new AbortController();
+    const { signal } = controller;
+    setActionError(null); stopAudio();
+    const room = MAX_FILES - waiting.current.length;
+    const problems = files.length > room ? [`Envie até ${MAX_FILES} arquivos por vez.`] : [];
+    const chosen = files.slice(0, room);
+    for (const [position, file] of chosen.entries()) {
+      if (signal.aborted) break;
+      try {
+        setPreparing({ kind: classify(file.name, file.type), progress: null, left: chosen.length - position - 1 });
+        const item = await prepareFile(file, { signal, progress: value => { if (!signal.aborted) setPreparing(previous => previous && { ...previous, progress: value }); } });
+        if (signal.aborted) URL.revokeObjectURL(item.url); else setPending(list => [...list, item]);
+      } catch (error) {
+        if (signal.aborted) break;
+        const text = errorText(error);
+        problems.push(chosen.length > 1 && !text.includes(file.name) ? `${file.name}: ${text}` : text);
+      }
+    }
+    // Quem cancelou pode já ter começado outra preparação.
+    if (preparation.current !== controller) return;
+    preparation.current = null;
+    setPreparing(null);
+    if (problems.length) setActionError([...new Set(problems)].join(' '));
+  };
+  const cancelPreparing = () => { if (!preparation.current) return; preparation.current.abort(); preparation.current = null; setPreparing(null); setActionError(null); };
+
+  // A mídia aberta fica no endereço: o botão voltar do celular fecha o visor.
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const contactName = thread ? displayName(thread.conversation.name) : '';
+  const gallery = useMemo(() => viewerItems(messages, message => message.from_type === 'user' ? contactName : authorLabel(message)), [messages, contactName]);
+  const shown = gallery.findIndex(item => item.file.id === params.get('midia'));
+  const place = (file: string | null) => `/conversas?conversa=${id}` + (file ? `&midia=${file}` : '');
+  const openMedia = (file: string) => navigate(place(file), { state: { viewer: true } });
+  const goMedia = (file: string) => navigate(place(file), { replace: true, state: location.state });
+  const closeMedia = () => (location.state as { viewer?: boolean } | null)?.viewer ? navigate(-1) : navigate(place(null), { replace: true });
 
   if (!thread) return <section className="chat-thread">
     <header className="chat-head"><Link className="chat-icon chat-back" to="/conversas" aria-label="Voltar às conversas"><ArrowLeft size={21} aria-hidden="true" /></Link></header>
@@ -228,13 +321,27 @@ export function ChatThread({ id, writable, unread, drafts, outbox, send, retry, 
   const closedHint = state === 'readonly' ? 'Modo de consulta. O envio pela Nina ainda não está liberado.' : state === 'blocked' ? 'Este contato está bloqueado.' :
     state === 'other' ? `${contact.assignee} está atendendo esta conversa.` :
       state === 'closed' ? 'A janela de 24 horas do WhatsApp encerrou. Dá para responder quando o tutor mandar uma nova mensagem.' : null;
-  const submit = async (text: string) => {
+  const dispatch = async (...items: [text: string, media?: PreparedMedia][]) => {
     if (state === 'assume' && !await assign('assume')) return false;
     pinned.current = true; setAway(false); setUnreadId(null);
-    send(text);
+    for (const [text, file] of items) send(text, file);
     return true;
   };
-  return <section className="chat-thread" aria-label={'Conversa com ' + displayName(contact.name)}>
+  const canAttach = media && (state === 'ready' || state === 'assume');
+  const sendPending = async (caption: string) => {
+    const target = pending.find(item => item.kind !== 'audio');
+    // A fila de envio passa a ser dona dos arquivos e libera as prévias.
+    if (await dispatch(...pending.map(item => [item === target ? caption : '', item] as [string, PreparedMedia]))) setPending([]);
+  };
+  // Se não der para assumir a conversa, a gravação fica na prévia em vez de se perder.
+  const sendVoice = async (voice: PreparedMedia) => { if (!await dispatch(['', voice])) setPending(list => [...list, voice]); return true; };
+  const dropZone = canAttach ? {
+    onDragEnter: (event: DragEvent) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDropping(true); } },
+    onDragOver: (event: DragEvent) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); },
+    onDragLeave: (event: DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); },
+    onDrop: (event: DragEvent) => { event.preventDefault(); setDropping(false); void addFiles([...event.dataTransfer.files]); },
+  } : {};
+  return <section className="chat-thread" aria-label={'Conversa com ' + displayName(contact.name)} {...dropZone}>
     <header className="chat-head">
       <Link className="chat-icon chat-back" to="/conversas" aria-label="Voltar às conversas"><ArrowLeft size={21} aria-hidden="true" /></Link>
       <button type="button" className="chat-person" onClick={togglePanel} aria-expanded={panelOpen}>
@@ -255,16 +362,23 @@ export function ChatThread({ id, writable, unread, drafts, outbox, send, retry, 
       {!messages.length && !outbox.length ? <p className="empty">Nenhuma mensagem nesta conversa.</p> :
         <ol className="chat-messages" role="log" aria-label="Mensagens">{timeline.map(item => item.kind === 'day' ? <li key={item.key} className="chat-day"><span>{item.label}</span></li> :
           item.kind === 'unread' ? <li key={item.key} className="chat-unread-line"><span>Mensagens não lidas</span></li> :
-            <Bubble key={item.key} message={item.message} first={item.first} />)}
-          {outbox.map(item => <OutboxBubble key={item.operationId} item={item} retry={() => retry(item.operationId)} discard={() => discard(item.operationId)} />)}</ol>}
+            <Bubble key={item.key} message={item.message} first={item.first} loaded={settle} open={openMedia} />)}
+          {outbox.map(item => <OutboxBubble key={item.operationId} item={item} retry={() => retry(item.operationId)} discard={() => discard(item.operationId)} loaded={settle} />)}</ol>}
     </div>
     {away && <button type="button" className="chat-jump" onClick={toBottom} aria-label={arrived ? `Ir para as ${arrived} mensagens novas` : 'Ir para o fim da conversa'}>
       {arrived > 0 && <span>{arrived}</span>}<ArrowDown size={20} aria-hidden="true" /></button>}
     <footer className="chat-foot">
       {actionError && <ErrorNotice message={actionError} />}
+      {preparing && !pending.length && <PreparingBar state={preparing} cancel={cancelPreparing} />}
       {closedHint ? <p className="chat-closed">{closedHint}</p> :
-        <Composer key={id} id={id} name={displayName(contact.name)} drafts={drafts} busy={busy === 'owner'} send={submit}
+        <Composer key={id} id={id} name={displayName(contact.name)} drafts={drafts} busy={busy === 'owner'} send={text => dispatch([text])}
+          media={canAttach} addFiles={files => void addFiles(files)} sendVoice={sendVoice} fail={setActionError}
           hint={state === 'assume' ? 'Ao enviar, esta conversa passa a ficar com você.' : null} />}
     </footer>
+    {dropping && <div className="chat-drop" aria-hidden="true"><Paperclip size={34} /><strong>Solte para enviar a {displayName(contact.name)}</strong></div>}
+    {pending.length > 0 && <MediaPreview items={pending} name={displayName(contact.name)} busy={busy !== null || preparing !== null} preparing={preparing} cancelPreparing={cancelPreparing} problem={actionError} add={files => void addFiles(files)} send={caption => void sendPending(caption)}
+      remove={index => setPending(list => { URL.revokeObjectURL(list[index].url); return list.filter((_, position) => position !== index); })}
+      close={() => { cancelPreparing(); pending.forEach(item => URL.revokeObjectURL(item.url)); setPending([]); setActionError(null); }} />}
+    {shown >= 0 && <ChatViewer items={gallery} index={shown} go={goMedia} close={closeMedia} />}
   </section>;
 }

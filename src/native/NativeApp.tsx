@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom';
-import { CalendarDays, ClipboardList, LogOut, MessageCircle, Settings, Sparkles, Users } from 'lucide-react';
+import { Bot, CalendarDays, ClipboardList, LogOut, MessageCircle, Sparkles, Users } from 'lucide-react';
 import { NativeAuthProvider, useNativeAuth } from './NativeAuth';
 import { LoginPage, RecoveryPage, ResetPage } from './AuthPages';
 import { AgendaPage, ContactsPage, ProceduresPage } from './Lists';
@@ -9,7 +9,8 @@ import { WhatsAppPage } from './WhatsAppPage';
 import { InboxPage } from './InboxPage';
 import { ChatSessionProvider } from './ChatSession';
 import { AiTestsPage } from './AiTestsPage';
-import { AgentSettingsPage } from './AgentSettingsPage';
+// Só administradores abrem a área do agente; ela carrega à parte.
+const AgentStudioPage = lazy(() => import('./AgentStudioPage').then(module => ({ default: module.AgentStudioPage })));
 import { client } from './client';
 import { Brand, ErrorNotice, Loading } from './ui';
 
@@ -56,7 +57,7 @@ function Workspace() {
       <NavLink to="/procedimentos"><ClipboardList size={19} aria-hidden="true" /> Procedimentos</NavLink>
       {auth.session?.user.roles.includes('admin') && <NavLink to="/nina/whatsapp"><MessageCircle size={19} aria-hidden="true" /> Conexão WhatsApp</NavLink>}
       {auth.session?.user.roles.includes('admin') && <NavLink to="/nina/testes"><Sparkles size={19} aria-hidden="true" /> Testes da Nina</NavLink>}
-      {auth.session?.user.roles.includes('admin') && <NavLink to="/nina/configuracoes"><Settings size={19} aria-hidden="true" /> Configurações da Nina</NavLink>}
+      {auth.session?.user.roles.includes('admin') && <NavLink to="/nina/agente"><Bot size={19} aria-hidden="true" /> Agente & IA</NavLink>}
     </nav><div className="sidebar-footer"><span className="status-dot" /> Clínica Vet+</div></aside>
     <div className="workspace-main"><header className="topbar"><span>Bom cuidado começa com uma boa conversa.</span><div className="account"><div><strong>{auth.session?.user.full_name || 'Equipe Vet+'}</strong><small>{auth.session?.user.email}</small></div>
       <button className="button secondary" disabled={busy} onClick={async () => {
@@ -90,7 +91,8 @@ export default function NativeApp({ initialRecoveryToken = '' }: { initialRecove
       <Route path="/procedimentos" element={<ProceduresPage />} />
       <Route path="/nina/whatsapp" element={<WhatsAppPage />} />
       <Route path="/nina/testes" element={<AiTestsPage />} />
-      <Route path="/nina/configuracoes" element={<AgentSettingsPage />} />
+      <Route path="/nina/agente" element={<Suspense fallback={<Loading>Carregando a área do agente…</Loading>}><AgentStudioPage /></Suspense>} />
+      <Route path="/nina/configuracoes" element={<Navigate to="/nina/agente" replace />} />
       <Route path="/contacts" element={<Navigate to="/contatos" replace />} />
       <Route path="/scheduling" element={<Navigate to="/agenda" replace />} />
       <Route path="/dashboard" element={<Navigate to="/contatos" replace />} />

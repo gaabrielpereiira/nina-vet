@@ -33,14 +33,14 @@ export function incoming(config, tutor, { text = null, attachments = [], at = ne
       conversationId: conversationId(tutor.phone), sentAt, text, attachments,
       sender: { id: tutor.phone, phoneNumber: '+' + tutor.phone, ...(tutor.name ? { name: tutor.name } : {}) } } };
 }
-export function outgoing(config, conversation, { text, at = new Date(), sentVia = 'human', providerId }) {
+export function outgoing(config, conversation, { text = null, attachments = [], at = new Date(), sentVia = 'human', providerId }) {
   const sentAt = at.toISOString();
   const tutor = byConversation.get(conversation);
   return { id: randomUUID(), event: 'message.sent', timestamp: sentAt,
     account: { accountId: config.zernio.accountId, profileId: config.zernio.profileId, platform: 'whatsapp' },
     conversation: { id: conversation, ...(tutor ? { participantId: tutor.phone } : {}) },
     message: { platform: 'whatsapp', platformMessageId: providerId ?? 'wamid.' + randomUUID().replaceAll('-', ''),
-      direction: 'outgoing', conversationId: conversation, sentAt, text, attachments: [], sentVia } };
+      direction: 'outgoing', conversationId: conversation, sentAt, text, attachments, sentVia } };
 }
 export function receipt(config, kind, providerId, at = new Date()) {
   return { id: randomUUID(), event: 'message.' + kind, timestamp: at.toISOString(), statusAt: at.toISOString(),
@@ -102,20 +102,53 @@ export function simulatedProvider(config, send, log = () => {}) {
   let turn = 0;
   return async (url, options) => {
     const target = new URL(url).pathname.split('/').at(-2);
-    const { message } = JSON.parse(options.body);
+    // Texto chega em JSON; mídia em multipart, como no provedor real.
+    const form = options.body instanceof FormData ? options.body : null;
+    const message = form ? form.get('message') ?? '' : JSON.parse(options.body).message;
+    const upload = form?.get('attachment');
+    const kind = !upload ? null : upload.type.startsWith('image/') ? 'image' : upload.type.startsWith('video/') ? 'video' : upload.type.startsWith('audio/') ? 'audio' : 'file';
+    const attachments = kind ? [{ type: kind, url: mediaUrl('enviado/' + encodeURIComponent(upload.name)), filename: upload.name,
+      ...(form.get('voiceNote') === 'true' ? { payload: { voice: true } } : {}) }] : [];
     if (message.includes('#falha')) return new Response('{}', { status: 400 });
     if (message.includes('#incerto')) throw new Error('simulated timeout');
     if (message.includes('#lento')) await wait(5000);
     const providerId = 'wamid.' + randomUUID().replaceAll('-', '');
     void (async () => {
-      await wait(700); await send(outgoing(config, target, { text: message, sentVia: 'api', providerId }));
+      await wait(700); await send(outgoing(config, target, { text: message || null, attachments, sentVia: 'api', providerId }));
       await wait(900); await send(receipt(config, 'delivered', providerId));
       await wait(1800); await send(receipt(config, 'read', providerId));
       const tutor = byConversation.get(target);
-      if (tutor && message.trim().endsWith('?')) {
-        await wait(2200); await send(incoming(config, tutor, { text: answers[turn++ % answers.length] }));
+      if (tutor && (kind || message.trim().endsWith('?'))) {
+        await wait(2200); await send(incoming(config, tutor, { text: kind ? 'Recebi aqui, obrigada! 💚' : answers[turn++ % answers.length] }));
       }
     })().catch(error => log({ event: 'simulator_failed', code: error.message }));
     return Response.json({ success: true, data: { messageId: providerId, conversationId: target } });
+  };
+}
+
+// IA SIMULADA para o ambiente local: responde no formato do Gemini sem sair da
+// máquina. Serve para testar telas, nunca para avaliar a qualidade das respostas.
+export function simulatedGemini(log = () => {}) {
+  const tomorrow = () => new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  return async (url, init) => {
+    if (!String(url).startsWith('https://generativelanguage.googleapis.com/')) throw new Error('Rede externa bloqueada no ambiente local.');
+    const body = JSON.parse(init.body);
+    const last = [...body.contents].reverse().find(item => item.role === 'user')?.parts?.[0]?.text ?? '';
+    const lower = last.toLowerCase();
+    const tools = body.tools?.[0]?.functionDeclarations ?? [];
+    log({ event: 'gemini_simulado', tools: tools.length });
+    const reply = text => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [text] } }] });
+    if (!tools.length) return reply({ text: '(IA simulada) Olá! Esta resposta foi gerada localmente, sem IA de verdade.' });
+    const skills = tools[0].parameters.properties.skills_used?.items?.enum ?? [];
+    const used = skills.filter(id => id.split('-').some(word => word.length > 3 && lower.includes(word.slice(0, 5))));
+    const shared = skills.length ? { skills_used: used } : {};
+    const has = name => tools.some(tool => tool.name === name);
+    const call = (name, args) => reply({ functionCall: { name, args: { ...args, ...shared } } });
+    if (/urg|respira|sangr|humano|atendente|pessoa/.test(lower)) return call('request_human_handoff',
+      { reply: '(IA simulada) Vou chamar alguém da equipe para falar com você.', reason: 'Pedido do tutor', urgent: /urg|respira|sangr/.test(lower) });
+    if (/marcar|agendar|consulta/.test(lower) && has('propose_appointment')) return call('propose_appointment',
+      { reply: '(IA simulada) Anotei o pedido. A equipe confirma o horário com você.', pet_name: 'Animal do teste', date: tomorrow(), time: '10:00' });
+    if (/cancel/.test(lower) && has('propose_cancellation')) return call('propose_cancellation', { reply: '(IA simulada) Vou passar o cancelamento para a equipe.', current: 'Consulta informada pelo tutor' });
+    return call('reply_to_tutor', { reply: `(IA simulada) Recebi: “${last.slice(0, 80)}”.${used.length ? '\n\nUsei as skills marcadas abaixo.' : ''}` });
   };
 }

@@ -81,7 +81,7 @@ MIGRATION_DATABASE_URL="$OWNER_URL" "$NODE" server/scripts/migrate.mjs
 echo "• Aplicando permissões"
 for f in runtime-role clinic-runtime-role clinic-write-role zernio-inbox-role \
          channel-processing-role whatsapp-pilot-role staff-inbox-role \
-         staff-inbox-write-role chat-role chat-write-role agent-settings-role; do
+         staff-inbox-write-role chat-role chat-write-role chat-media-role chat-media-write-role agent-settings-role agent-studio-role; do
   "$PSQL" "$OWNER_URL" -v ON_ERROR_STOP=1 -q -f "server/sql/$f.sql" >/dev/null
 done
 "$PSQL" "$OWNER_URL" -v ON_ERROR_STOP=1 -q -v pw="$APP_PW" <<'SQL'
@@ -98,7 +98,9 @@ API_ORIGIN=http://localhost:$API_PORT
 FRONTEND_ORIGIN=http://localhost:$WEB_PORT
 DATABASE_URL=postgres://nina_app:${APP_PW}@localhost:5432/nina
 DATABASE_SSL=disable
-AI_TESTS_ENABLED=false
+# IA SIMULADA (scripts/dev-local/simulator.mjs): a chave é sintética e nada sai da máquina.
+AI_TESTS_ENABLED=true
+GEMINI_API_KEY=dev-local-$(openssl rand -hex 16)
 VETSOFT_READ_ONLY_ENABLED=false
 EMAIL_ENABLED=false
 WHATSAPP_PILOT_ENABLED=false

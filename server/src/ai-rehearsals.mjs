@@ -39,7 +39,7 @@ const model = 'gemini-3.5-flash-lite';
 const unavailable = () => new ApiError(503, 'AI_UNAVAILABLE', 'O ensaio da Nina está temporariamente indisponível.');
 const invalid = () => new ApiError(502, 'AI_INVALID_RESPONSE', 'A Nina não retornou uma decisão válida.');
 
-async function boundedJson(response) {
+export async function boundedJson(response) {
   if (Number(response.headers.get('content-length')) > 65536) { await response.body?.cancel(); throw invalid(); }
   const reader = response.body?.getReader();
   if (!reader) throw invalid();

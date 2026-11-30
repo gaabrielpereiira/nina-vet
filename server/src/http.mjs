@@ -27,7 +27,8 @@ export function createHttpServer(handle, config) {
     }
   });
   server.headersTimeout = 15000;
-  server.requestTimeout = 20000;
+  // A 20 MB upload on a slow clinic connection needs more than a JSON request.
+  server.requestTimeout = 60000;
   server.keepAliveTimeout = 5000;
   server.maxRequestsPerSocket = 1000;
   return server;

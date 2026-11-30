@@ -130,7 +130,9 @@ export function createMediaArchive(config, dependencies={}) {
       await handle.sync();await handle.close();handle=null;
       const result={id,bytes,sha256:hash.digest('hex'),mime};
       try{await fs.link(temporary,filename);}catch(error){if(error.code!=='EEXIST')throw error;
-        const actual=await hashFile(filename,maximum);if(actual.bytes!==bytes||actual.sha256!==result.sha256)fail('MEDIA_CACHE_CONFLICT');}
+        const actual=await hashFile(filename,maximum);
+        // The clinic's own upload of this same provider message won the race: keep it.
+        if(actual.bytes!==bytes||actual.sha256!==result.sha256){const won=await cached(id);if(won)return {...won,filename:attachment.filename};fail('MEDIA_CACHE_CONFLICT',true);}}
       const meta=path.join(config.directory,id+'.json'),metaTemp=temporary+'.json';
       try{await fs.writeFile(metaTemp,JSON.stringify(result),{flag:'wx',mode:0o600});
         try{await fs.link(metaTemp,meta);}catch(error){if(error.code!=='EEXIST')throw error;}
@@ -139,6 +141,25 @@ export function createMediaArchive(config, dependencies={}) {
     }catch(error){body.destroy?.();if(error instanceof ChannelMediaError)throw error;fail('MEDIA_STORAGE_OR_NETWORK_FAILED',true);}
     finally{await handle?.close().catch(()=>{});await fs.unlink(temporary).catch(()=>{});}
   }
-  return {prepare,download};
+  // Files sent by the team, under the ID their signed echo will look for.
+  async function store({messageId,bytes:buffer,mime}) {
+    await prepare();const id=mediaId(config.accountId,messageId,0);
+    if(!validMime(mime)||!buffer.length||buffer.length>maximum)fail('MEDIA_TOO_LARGE');
+    const existing=await cached(id);if(existing)return existing;
+    const disk=await statfs(config.directory);if(Number(disk.bavail)*Number(disk.bsize)<minimumFree+maximum)fail('MEDIA_STORAGE_FULL');
+    const result={id,bytes:buffer.length,sha256:createHash('sha256').update(buffer).digest('hex'),mime};
+    const temporary=path.join(config.directory,'.part-'+randomUUID());
+    try{
+      const handle=await fs.open(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL,0o600);
+      try{await writeAll(handle,buffer);await handle.sync();}finally{await handle.close();}
+      try{await fs.link(temporary,filePath(config.directory,id));}catch(error){if(error.code!=='EEXIST')throw error;
+        const won=await cached(id);if(won)return won;
+        const actual=await hashFile(filePath(config.directory,id),maximum);if(actual.sha256!==result.sha256)fail('MEDIA_CACHE_CONFLICT');}
+      await fs.writeFile(temporary+'.json',JSON.stringify(result),{flag:'wx',mode:0o600});
+      try{await fs.link(temporary+'.json',path.join(config.directory,id+'.json'));}catch(error){if(error.code!=='EEXIST')throw error;}
+      return await cached(id)??fail('MEDIA_CACHE_CONFLICT');
+    }finally{await fs.unlink(temporary).catch(()=>{});await fs.unlink(temporary+'.json').catch(()=>{});}
+  }
+  return {prepare,download,store};
 }
 function validMime(value){return typeof value==='string'&&value.length<150&&/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(value);}

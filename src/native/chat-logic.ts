@@ -1,5 +1,6 @@
 // Regras do chat sem React nem rede, para serem testadas isoladamente.
-import type { InboxCursor, InboxSendStatus, InboxThread, Message } from './api-client';
+import type { InboxCursor, InboxSendStatus, InboxThread, MediaAttachment, Message } from './api-client';
+import type { PreparedMedia } from './media-prepare';
 
 export interface LoadedThread { conversation: InboxThread['conversation']; messages: Message[]; next: InboxCursor | null }
 const older = (a: Message, b: Message) => a.sent_at < b.sent_at || (a.sent_at === b.sent_at && a.id < b.id);
@@ -68,6 +69,34 @@ export function buildTimeline(messages: Message[], unreadId: string | null, now 
   return items;
 }
 
+const viewerTypes: Record<string, 'image' | 'video' | 'pdf'> = { 'image/jpeg': 'image', 'image/png': 'image', 'image/webp': 'image', 'image/gif': 'image', 'video/mp4': 'video', 'video/webm': 'video', 'application/pdf': 'pdf' };
+export const viewable = (file: MediaAttachment) => Object.hasOwn(viewerTypes, file.mime) ? viewerTypes[file.mime] : null;
+export interface ViewerItem { file: MediaAttachment; kind: 'image' | 'video' | 'pdf'; author: string; sentAt: string; caption: string }
+// Da mais antiga para a mais nova, na ordem em que aparecem na conversa.
+export function viewerItems(messages: Message[], authorOf: (message: Message) => string): ViewerItem[] {
+  return [...messages].reverse().flatMap(message => (message.attachments ?? []).flatMap(file => {
+    const kind = viewable(file);
+    return kind && !file.is_sticker ? [{ file, kind, author: authorOf(message), sentAt: message.sent_at, caption: message.content ?? '' }] : [];
+  }));
+}
+
+export interface View { scale: number; x: number; y: number }
+export const restView: View = { scale: 1, x: 0, y: 0 };
+const MAX_ZOOM = 6;
+interface Size { width: number; height: number }
+export function clampView({ scale, x, y }: View, stage: Size, content: Size): View {
+  const limit = (length: number, room: number) => Math.max(0, (length * scale - room) / 2);
+  const across = limit(content.width, stage.width), down = limit(content.height, stage.height);
+  return { scale, x: Math.max(-across, Math.min(across, x)), y: Math.max(-down, Math.min(down, y)) };
+}
+// O ponto sob o cursor (medido a partir do centro) fica parado durante o zoom.
+export function zoomView(view: View, factor: number, point: { x: number; y: number }, stage: Size, content: Size): View {
+  const scale = Math.max(1, Math.min(MAX_ZOOM, view.scale * factor));
+  if (scale === 1) return restView;
+  const change = scale / view.scale;
+  return clampView({ scale, x: point.x - (point.x - view.x) * change, y: point.y - (point.y - view.y) * change }, stage, content);
+}
+
 export type ComposerState = 'ready' | 'assume' | 'other' | 'blocked' | 'closed' | 'readonly';
 export function composerState(conversation: InboxThread['conversation'], writable: boolean, now = Date.now()): ComposerState {
   if (!writable) return 'readonly';
@@ -122,9 +151,11 @@ export function avatarTone(name: string) {
 }
 
 export type OutboxStatus = 'queued' | 'sending' | 'accepted' | 'failed' | 'rejected' | 'uncertain';
-export interface OutboxItem { operationId: string; text: string; createdAt: string; status: OutboxStatus; error?: string }
+// `final`: repetir não muda o resultado (tipo ou tamanho de arquivo recusado).
+export interface OutboxItem { operationId: string; text: string; media?: PreparedMedia; createdAt: string; status: OutboxStatus; error?: string; final?: boolean }
 interface OutboxDependencies {
-  reply: (conversation: string, operationId: string, text: string) => Promise<{ status: InboxSendStatus }>;
+  reply: (conversation: string, item: OutboxItem) => Promise<{ status: InboxSendStatus }>;
+  released?: (item: OutboxItem) => void;
   wait: (milliseconds: number) => Promise<void>;
   changed: (conversation: string, items: OutboxItem[]) => void;
   accepted: (conversation: string) => void;
@@ -133,21 +164,25 @@ interface OutboxDependencies {
 // Uma mensagem por vez em cada conversa. Repetir a MESMA operação nunca gera um
 // segundo envio (o servidor devolve o resultado anterior); só uma recusa
 // definitiva, repetida por escolha da pessoa, recebe uma operação nova.
-export function createOutbox({ reply, wait, changed, accepted, newId }: OutboxDependencies) {
+export function createOutbox({ reply, released, wait, changed, accepted, newId }: OutboxDependencies) {
   const queues = new Map<string, OutboxItem[]>();
   const active = new Set<string>();
   let running = true;
   const items = (conversation: string) => queues.get(conversation) ?? [];
-  const store = (conversation: string, next: OutboxItem[]) => { queues.set(conversation, next); if (running) changed(conversation, next); };
+  const store = (conversation: string, next: OutboxItem[]) => {
+    const kept = new Set(next.map(item => item.media));
+    for (const item of items(conversation)) if (item.media && !kept.has(item.media)) released?.(item);
+    queues.set(conversation, next); if (running) changed(conversation, next);
+  };
   const patch = (conversation: string, operationId: string, change: Partial<OutboxItem>) =>
     store(conversation, items(conversation).map(item => item.operationId === operationId ? { ...item, ...change } : item));
 
   async function attempt(conversation: string, item: OutboxItem) {
-    const settle = (status: OutboxStatus, error?: string) => patch(conversation, item.operationId, { status, error });
+    const settle = (status: OutboxStatus, error?: string, final?: boolean) => patch(conversation, item.operationId, { status, error, final });
     settle('sending');
     for (let tries = 1; running; tries++) {
       try {
-        const { status } = await reply(conversation, item.operationId, item.text);
+        const { status } = await reply(conversation, item);
         if (status !== 'sending') { settle(status); if (status === 'accepted') accepted(conversation); return; }
         if (tries >= 8) return settle('uncertain');
         await wait(2500);
@@ -155,7 +190,7 @@ export function createOutbox({ reply, wait, changed, accepted, newId }: OutboxDe
         const { status = 0, code = '', message = '' } = (error ?? {}) as { status?: number; code?: string; message?: string };
         if (code === 'INBOX_BUSY' && tries < 10) { await wait(3200); continue; }
         if ((status === 0 || status >= 500) && tries < 3) { await wait(1500 * tries); continue; }
-        return settle('failed', message || 'Não foi possível enviar.');
+        return settle('failed', message || 'Não foi possível enviar.', code.startsWith('MEDIA_'));
       }
     }
   }
@@ -175,13 +210,13 @@ export function createOutbox({ reply, wait, changed, accepted, newId }: OutboxDe
     pending: () => [...queues.values()].some(queue => queue.some(item => item.status === 'queued' || item.status === 'sending')),
     start() { running = true; for (const conversation of queues.keys()) void drain(conversation); },
     stop() { running = false; },
-    send(conversation: string, text: string) {
-      store(conversation, [...items(conversation), { operationId: newId(), text, createdAt: new Date().toISOString(), status: 'queued' }]);
+    send(conversation: string, text: string, media?: PreparedMedia) {
+      store(conversation, [...items(conversation), { operationId: newId(), text, ...(media ? { media } : {}), createdAt: new Date().toISOString(), status: 'queued' }]);
       return drain(conversation);
     },
     retry(conversation: string, operationId: string) {
       const item = items(conversation).find(candidate => candidate.operationId === operationId);
-      if (!item || !['failed', 'rejected'].includes(item.status)) return Promise.resolve();
+      if (!item || !['failed', 'rejected'].includes(item.status) || item.final) return Promise.resolve();
       patch(conversation, operationId, { status: 'queued', error: undefined, ...(item.status === 'rejected' ? { operationId: newId() } : {}) });
       return drain(conversation);
     },

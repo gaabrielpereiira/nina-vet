@@ -1,0 +1,16 @@
+Bibliotecas de terceiros usadas pela Nina para abrir e converter arquivos.
+
+pdf.js (pdfjs-dist 6.5.438) - Mozilla Foundation - Apache License 2.0
+https://github.com/mozilla/pdf.js
+Inclui fontes Liberation e Foxit e os decodificadores OpenJPEG e JBIG2; as licencas
+deles acompanham os arquivos em /assets/pdfjs-6.5.438/.
+
+mediabunny 1.65.2 - Vanilagy e colaboradores - Mozilla Public License 2.0
+https://github.com/Vanilagy/mediabunny
+
+libheif (libheif-js 1.23.5) e libde265 - struktur AG e colaboradores - GNU LGPL 3.0
+https://github.com/strukturag/libheif
+https://github.com/strukturag/libde265
+https://github.com/catdad-experiments/libheif-js
+Usadas sem modificacao, em um arquivo separado (heic-worker), que pode ser substituido
+por outra versao da biblioteca. Texto da licenca: https://www.gnu.org/licenses/lgpl-3.0.txt
