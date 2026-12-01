@@ -3,13 +3,14 @@ import type { AgentConfig, AgentSkill, ConfigProblem } from './api-client';
 
 export const studioTabs = [
   { id: 'visao', label: 'Visão geral' }, { id: 'prompt', label: 'Prompt central' }, { id: 'skills', label: 'Skills' },
-  { id: 'horarios', label: 'Horários' }, { id: 'comportamento', label: 'Comportamento' }, { id: 'simulador', label: 'Simulador' }, { id: 'versoes', label: 'Versões' },
+  { id: 'horarios', label: 'Horários' }, { id: 'comportamento', label: 'Comportamento' }, { id: 'ia', label: 'Modelo de IA' }, { id: 'simulador', label: 'Simulador' }, { id: 'versoes', label: 'Versões' },
 ] as const;
 export type StudioTab = typeof studioTabs[number]['id'];
 export const isStudioTab = (value: string | null): value is StudioTab => studioTabs.some(tab => tab.id === value);
 
 // Em qual aba cada pendência aparece.
 export function tabOf(field: string): StudioTab {
+  if (field.startsWith('ai')) return 'ia';
   if (field.startsWith('prompt') || field.startsWith('identity.assistant') || field.startsWith('identity.company')) return 'prompt';
   if (field.startsWith('skills') || field.startsWith('actions')) return 'skills';
   if (field.startsWith('schedule')) return 'horarios';
@@ -49,7 +50,7 @@ export function localInput(clock: { date: string; minutes: number }) {
   return `${clock.date}T${String(Math.floor(clock.minutes / 60)).padStart(2, '0')}:${String(clock.minutes % 60).padStart(2, '0')}`;
 }
 export type SimTurn = { from: 'tutor'; text: string } | { from: 'nina'; text: string; parts: string[]; meta: SimMeta };
-export interface SimMeta { skills: string[]; action: { title: string; details: [string, string][]; warnings: string[] } | null; schedule: string; open: boolean; note?: string; provider: boolean; elapsed?: number }
+export interface SimMeta { model?: string; skills: string[]; action: { title: string; details: [string, string][]; warnings: string[] } | null; schedule: string; open: boolean; note?: string; provider: boolean; elapsed?: number }
 // O que vai para a IA: só o texto, até as últimas 20 mensagens, e uma resposta vazia (silêncio) não entra.
 export function simulationMessages(turns: SimTurn[]) {
   return turns.filter(turn => turn.text.trim()).slice(-20).map(turn => ({ from: turn.from, text: turn.text }));

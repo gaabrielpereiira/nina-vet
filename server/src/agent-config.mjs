@@ -18,7 +18,28 @@ export const actionInfo = Object.freeze({
   cancellation: { title: 'Propor cancelamento', detail: 'Registra o pedido para a equipe. Nenhuma consulta é cancelada pela Nina.' },
 });
 export const actionKeys = Object.freeze(Object.keys(actionInfo));
-export const sectionLabels = Object.freeze({ prompt: 'Prompt central', skills: 'Skills', actions: 'Ações', schedule: 'Horários', behavior: 'Comportamento', identity: 'Identidade' });
+export const sectionLabels = Object.freeze({ ai: 'Modelo de IA', prompt: 'Prompt central', skills: 'Skills', actions: 'Ações', schedule: 'Horários', behavior: 'Comportamento', identity: 'Identidade' });
+// Modelos conferidos nas páginas oficiais em 30/11/2026. Outro identificador do mesmo
+// fornecedor também é aceito, para não depender de uma nova versão da Nina.
+export const aiCatalog = Object.freeze({
+  gemini: { label: 'Gemini', company: 'Google', key: 'GEMINI_API_KEY', pattern: /^(gemini|gemma)-[a-z0-9.-]{2,60}$/, models: [
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', note: 'O mais rápido e econômico' },
+    { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', note: 'Equilíbrio entre custo e capacidade' },
+    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', note: 'O mais capaz da linha Flash' }] },
+  openai: { label: 'GPT', company: 'OpenAI', key: 'OPENAI_API_KEY', pattern: /^(gpt|o\d)[a-z0-9.-]{1,60}$/, models: [
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna', note: 'O mais econômico' },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', note: 'Rápido, boa escrita' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', note: 'Equilíbrio entre custo e capacidade' },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', note: 'O mais capaz, mais caro' }] },
+  anthropic: { label: 'Claude', company: 'Anthropic', key: 'ANTHROPIC_API_KEY', pattern: /^claude-[a-z0-9.-]{2,60}$/, models: [
+    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', note: 'O mais econômico' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'Equilíbrio entre custo e capacidade' },
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'Muito capaz, custo intermediário' },
+    { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', note: 'O mais capaz, mais caro' }] },
+});
+export const aiProviders = Object.freeze(Object.keys(aiCatalog));
+export const defaultAi = () => ({ provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+export const modelLabel = ai => aiCatalog[ai?.provider]?.models.find(item => item.id === ai.model)?.label ?? ai?.model ?? '';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const control = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
@@ -38,7 +59,8 @@ const closedDay = () => ({ open: false, intervals: [] });
 const openDay = (start, end) => ({ open: true, intervals: [{ start, end }] });
 export function defaultConfig() {
   return {
-    schema: 1,
+    schema: 2,
+    ai: defaultAi(),
     identity: { assistant_name: 'Nina', company_name: 'Clínica Vet+', tone: 'acolhedor', emojis: 'poucos' },
     prompt: `Atenda os tutores da clínica pelo WhatsApp com cordialidade e clareza.
 Pergunte o nome do tutor e do animal quando ainda não souber.
@@ -71,8 +93,15 @@ export function configFromLegacy(settings) {
   return config;
 }
 
+// Versões salvas antes da escolha de IA (schema 1) usavam o Gemini.
+export function upgradeAgentConfig(input) {
+  if (!object(input) || input.schema !== 1 || Object.hasOwn(input, 'ai')) return input;
+  const { schema, ...rest } = input;
+  return { schema: 2, ai: defaultAi(), ...rest };
+}
 // Confere tudo e devolve uma cópia limpa, ou a lista de problemas em português.
-export function checkAgentConfig(input) {
+export function checkAgentConfig(original) {
+  const input = upgradeAgentConfig(original);
   const problems = [];
   const fail = (field, message) => { problems.push({ field, message }); return null; };
   const keys = (value, field, expected) => {
@@ -106,8 +135,15 @@ export function checkAgentConfig(input) {
     }
     return open ? clean : [];
   };
-  if (!keys(input, 'config', ['schema', 'identity', 'prompt', 'skills', 'actions', 'schedule', 'behavior'])) return { config: null, problems };
-  if (input.schema !== 1) fail('schema', 'Versão de configuração desconhecida.');
+  if (!keys(input, 'config', ['schema', 'ai', 'identity', 'prompt', 'skills', 'actions', 'schedule', 'behavior'])) return { config: null, problems };
+  if (input.schema !== 2) fail('schema', 'Versão de configuração desconhecida.');
+  let ai = null;
+  if (keys(input.ai, 'ai', ['provider', 'model'])) {
+    const provider = aiCatalog[input.ai.provider] && Object.hasOwn(aiCatalog, input.ai.provider) ? input.ai.provider : null;
+    if (!provider) fail('ai.provider', 'Escolha Gemini, GPT ou Claude.');
+    else if (typeof input.ai.model !== 'string' || !aiCatalog[provider].pattern.test(input.ai.model)) fail('ai.model', `Escolha um modelo do ${aiCatalog[provider].label}.`);
+    else ai = { provider, model: input.ai.model };
+  }
   const identity = keys(input.identity, 'identity', ['assistant_name', 'company_name', 'tone', 'emojis']) && {
     assistant_name: text(input.identity.assistant_name, 'identity.assistant_name', 'Nome da assistente', LIMITS.name),
     company_name: text(input.identity.company_name, 'identity.company_name', 'Nome da clínica', LIMITS.company),
@@ -169,7 +205,7 @@ export function checkAgentConfig(input) {
     return { reply_length: choice(input.behavior.reply_length, 'behavior.reply_length', 'Tamanho das respostas', replyLengths),
       split_messages: flag(input.behavior.split_messages, 'behavior.split_messages'), delay_min: min, delay_max: max };
   })();
-  const config = { schema: 1, identity, prompt, skills, actions, schedule, behavior };
+  const config = { schema: 2, ai, identity, prompt, skills, actions, schedule, behavior };
   if (JSON.stringify(input).length > 480000) fail('config', 'A configuração ficou grande demais.');
   return problems.length ? { config: null, problems } : { config, problems };
 }

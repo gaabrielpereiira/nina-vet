@@ -4,11 +4,10 @@ import { createHash } from 'node:crypto';
 import { ApiError } from './errors.mjs';
 import { createAttemptLimiter } from './attempt-limiter.mjs';
 import { validateAgentSettings } from './agent-settings.mjs';
-import { boundedJson } from './ai-rehearsals.mjs';
+import { availableProviders, callAi } from './ai-providers.mjs';
 import { actionInfo, AgentConfigError, changedSections, checkAgentConfig, clinicClock, clockFromLocal, compileInstruction,
-  configFromLegacy, defaultConfig, LIMITS, minutesOf, scheduleStatus, splitReply, stableJson, validDate } from './agent-config.mjs';
+  configFromLegacy, defaultConfig, LIMITS, minutesOf, modelLabel, scheduleStatus, splitReply, stableJson, upgradeAgentConfig, validDate } from './agent-config.mjs';
 
-export const SIMULATOR_MODEL = 'gemini-3.5-flash-lite';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
@@ -16,7 +15,7 @@ const sha256 = value => createHash('sha256').update(stableJson(value), 'utf8').d
 const invalid = message => new ApiError(400, 'INVALID_AGENT_CONFIG', message);
 const configProblem = error => { const failure = new ApiError(422, 'AGENT_CONFIG_INVALID', error.message); failure.problems = error.problems; return failure; };
 const unavailable = () => new ApiError(503, 'AGENT_STUDIO_UNAVAILABLE', 'A área Agente & IA ainda não está disponível neste servidor.');
-const simulatorOff = () => new ApiError(503, 'AI_UNAVAILABLE', 'O simulador está desligado: a conexão com o Gemini não está configurada.');
+const simulatorOff = () => new ApiError(503, 'AI_UNAVAILABLE', 'O simulador está desligado: as IAs não estão ligadas no servidor.');
 const badAnswer = () => new ApiError(502, 'AI_INVALID_RESPONSE', 'A IA não devolveu uma resposta válida. Tente de novo.');
 // Parâmetros JSON vão como texto e o banco converte: o postgres.js trataria o texto
 // como uma string JSON ("...") num parâmetro jsonb.
@@ -29,7 +28,7 @@ function validConfig(payload) {
 }
 
 export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
-  const ai = config.aiTests;
+  const ai = config.aiTests, providers = config.aiProviders ?? {};
   // Os mesmos limites dos testes da Nina: o simulador não aumenta a cota paga.
   const minute = createAttemptLimiter(db, { prefix: 'ai-test-minute:', windowSeconds: 60, globalLimit: 3, identityLimit: 3 });
   const daily = createAttemptLimiter(db, { prefix: 'ai-test-day:', windowSeconds: 86400, globalLimit: 20, identityLimit: 10 });
@@ -86,11 +85,13 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
           FROM nina_agent.config_draft d LEFT JOIN nina_auth.users u ON u.id=d.updated_by`);
         const versions = await tx.query(`SELECT v.version,v.note,v.published_at,v.payload_sha256,${names} AS published_by
           FROM nina_agent.config_versions v LEFT JOIN nina_auth.users u ON u.id=v.published_by ORDER BY v.version DESC LIMIT 50`);
-        const [published] = versions.length ? await tx.query('SELECT payload FROM nina_agent.config_versions WHERE version=$1', [versions[0].version]) : [];
+        const [stored] = versions.length ? await tx.query('SELECT payload FROM nina_agent.config_versions WHERE version=$1', [versions[0].version]) : [];
+        const published = stored && { payload: upgradeAgentConfig(stored.payload) };
+        if (draft) draft.payload = upgradeAgentConfig(draft.payload);
         const list = await procedures(tx);
         return {
           available: true, writable: rights.writable, automatic_replies_enabled: false, appointment_actions_enabled: false,
-          simulator: { enabled: Boolean(ai?.enabled), model: SIMULATOR_MODEL },
+          simulator: { enabled: Boolean(ai?.enabled), providers: availableProviders(providers) },
           draft: draft ? { payload: draft.payload, revision: draft.revision, based_on: draft.based_on, updated_at: draft.updated_at, updated_by: draft.updated_by } : null,
           published: versions[0] ? { ...versions[0], payload: published.payload } : null,
           changed: draft && versions[0] ? changedSections(published.payload, draft.payload) : [],
@@ -141,7 +142,7 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     const draft = await lockDraft(tx, revisionOf(body));
     const payload = validConfig(draft.payload);
     const [latest] = await tx.query('SELECT version,payload FROM nina_agent.config_versions ORDER BY version DESC LIMIT 1');
-    if (latest && sha256(latest.payload) === sha256(payload)) throw new ApiError(409, 'AGENT_NOTHING_TO_PUBLISH', 'O rascunho é igual à versão publicada.');
+    if (latest && sha256(upgradeAgentConfig(latest.payload)) === sha256(payload)) throw new ApiError(409, 'AGENT_NOTHING_TO_PUBLISH', 'O rascunho é igual à versão publicada.');
     const version = (latest?.version ?? 0) + 1;
     await tx.query(`INSERT INTO nina_agent.config_versions(version,payload,payload_sha256,note,published_by)
       VALUES($1,$2::text::jsonb,encode(sha256(convert_to($2::text::jsonb::text,'UTF8')),'hex'),$3,$4)`, [version, JSON.stringify(payload), body.note.trim(), user.id]);
@@ -202,46 +203,52 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     await minute(user.id); await daily(user.id);
     const compiled = compileSimulation(agent, { clock, status, procedures: list, messages: body.messages });
     const started = Date.now();
-    const data = await callGemini(ai, fetcher, compiled.payload, log);
-    const decision = parseSimulation(data, compiled, clock);
-    return { ...base, ...decision, parts: splitReply(decision.reply, agent.behavior.split_messages), provider_called: true, model: SIMULATOR_MODEL, elapsed_ms: Date.now() - started };
+    const answer = await callAi(providers, agent.ai, compiled.request, fetcher, log);
+    const decision = parseSimulation(answer, compiled, clock);
+    return { ...base, ...decision, parts: splitReply(decision.reply, agent.behavior.split_messages), provider_called: true,
+      provider: agent.ai.provider, model: agent.ai.model, model_label: modelLabel(agent.ai), elapsed_ms: Date.now() - started };
   }
 
   return { overview, saveDraft, publish, restore, version, simulate };
 }
 
 // Ferramentas que a IA pode chamar no simulador. Todas só descrevem uma proposta.
+// Esquema estrito (todos os campos obrigatórios, nada além deles): GPT e Claude
+// conferem os argumentos; campos sem informação vêm como texto vazio.
 export function compileSimulation(agent, { clock, status, procedures, messages }) {
   const skills = agent.skills.filter(skill => skill.enabled).map(skill => skill.id);
-  const string = description => ({ type: 'STRING', description });
+  const string = description => ({ type: 'string', description });
   const shared = { reply: string('Mensagem que a Nina enviaria ao tutor'),
-    ...(skills.length ? { skills_used: { type: 'ARRAY', description: 'Identificadores das skills usadas', items: { type: 'STRING', enum: skills } } } : {}) };
-  const declare = (name, description, properties, required) => ({ name, description,
-    parameters: { type: 'OBJECT', properties: { ...shared, ...properties }, required: ['reply', ...required] } });
-  const functions = [declare('reply_to_tutor', 'Responder ou pedir informações, sem propor ação.', {}, []),
-    declare('request_human_handoff', 'Propor encaminhamento para a equipe.', { reason: string('Motivo resumido'), urgent: { type: 'BOOLEAN' } }, ['reason', 'urgent'])];
+    ...(skills.length ? { skills_used: { type: 'array', description: 'Identificadores das skills usadas (vazio se nenhuma)', items: { type: 'string', enum: skills } } } : {}) };
+  const declare = (name, description, properties) => {
+    const all = { ...shared, ...properties };
+    return { name, description, schema: { type: 'object', properties: all, required: Object.keys(all), additionalProperties: false } };
+  };
+  const functions = [declare('reply_to_tutor', 'Responder ou pedir informações, sem propor ação.', {}),
+    declare('request_human_handoff', 'Propor encaminhamento para a equipe.', { reason: string('Motivo resumido'), urgent: { type: 'boolean', description: 'Possível urgência' } })];
   if (agent.actions.appointment.enabled) functions.push(declare('propose_appointment', 'Propor um horário para a equipe confirmar.',
-    { pet_name: string('Nome do animal'), date: string('AAAA-MM-DD'), time: string('HH:MM'), service: string('Serviço pedido') }, ['pet_name', 'date', 'time']));
+    { pet_name: string('Nome do animal'), date: string('AAAA-MM-DD'), time: string('HH:MM'), service: string('Serviço pedido, ou vazio') }));
   if (agent.actions.reschedule.enabled) functions.push(declare('propose_reschedule', 'Propor novo horário para uma consulta já marcada.',
-    { current: string('Consulta atual, como o tutor descreveu'), date: string('AAAA-MM-DD'), time: string('HH:MM') }, ['current', 'date', 'time']));
+    { current: string('Consulta atual, como o tutor descreveu'), date: string('AAAA-MM-DD'), time: string('HH:MM') }));
   if (agent.actions.cancellation.enabled) functions.push(declare('propose_cancellation', 'Registrar pedido de cancelamento para a equipe.',
-    { current: string('Consulta a cancelar, como o tutor descreveu'), reason: string('Motivo informado') }, ['current']));
-  return { functions, skills: agent.skills, schedule: agent.schedule, payload: {
-    systemInstruction: { parts: [{ text: compileInstruction(agent, { clock, status, procedures }) }] },
-    contents: messages.map(item => ({ role: item.from === 'tutor' ? 'user' : 'model', parts: [{ text: item.text }] })),
-    tools: [{ functionDeclarations: functions }], toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-    generationConfig: { maxOutputTokens: 1024, candidateCount: 1 } } };
+    { current: string('Consulta a cancelar, como o tutor descreveu'), reason: string('Motivo informado, ou vazio') }));
+  const system = compileInstruction(agent, { clock, status, procedures }) +
+    '\n\nResponda sempre chamando exatamente uma das ferramentas disponíveis, com a mensagem ao tutor no campo reply.';
+  return { functions, skills: agent.skills, schedule: agent.schedule,
+    request: { system, messages: messages.map(item => ({ role: item.from === 'tutor' ? 'user' : 'assistant', text: item.text })), tools: functions } };
 }
 
-export function parseSimulation(data, compiled, clock) {
-  const candidate = data?.candidates?.[0];
-  if (data?.promptFeedback?.blockReason || candidate?.finishReason !== 'STOP' || !Array.isArray(candidate?.content?.parts)) throw badAnswer();
-  const calls = candidate.content.parts.filter(part => object(part) && part.thought !== true && Object.hasOwn(part, 'functionCall'));
-  if (calls.length !== 1 || !exact(calls[0].functionCall, ['name', 'args']) && !exact(calls[0].functionCall, ['id', 'name', 'args'])) throw badAnswer();
-  const { name, args } = calls[0].functionCall;
+export function parseSimulation(answer, compiled, clock) {
+  const calls = Array.isArray(answer?.calls) ? answer.calls : [];
+  // Sem ferramenta, um texto simples vale como resposta comum (o Claude não pode ser obrigado a chamar).
+  if (!calls.length && text(answer?.text, 6000)) return { reply: answer.text.trim(), action: null, skills_used: [] };
+  if (calls.length !== 1 || !object(calls[0].args)) throw badAnswer();
+  const { name } = calls[0];
+  // Texto vazio é o "não informado" do esquema estrito.
+  const args = Object.fromEntries(Object.entries(calls[0].args).filter(([key, value]) => !(['service', 'reason'].includes(key) && value === '')));
   const declared = compiled.functions.find(item => item.name === name);
-  if (!declared || !object(args) || Object.keys(args).some(key => !Object.hasOwn(declared.parameters.properties, key)) ||
-      declared.parameters.required.some(key => !Object.hasOwn(args, key))) throw badAnswer();
+  if (!declared || Object.keys(args).some(key => !Object.hasOwn(declared.schema.properties, key)) ||
+      ['reply', 'date', 'time', 'pet_name', 'current', 'urgent'].some(key => Object.hasOwn(declared.schema.properties, key) && !Object.hasOwn(args, key))) throw badAnswer();
   if (!text(args.reply, 6000)) throw badAnswer();
   const used = args.skills_used ?? [];
   if (!Array.isArray(used) || used.length > 10 || used.some(id => !compiled.skills.some(skill => skill.enabled && skill.id === id))) throw badAnswer();
@@ -264,24 +271,4 @@ export function parseSimulation(data, compiled, clock) {
       propose_reschedule: actionInfo.reschedule.title, propose_cancellation: actionInfo.cancellation.title }[name], details, warnings };
   }
   return { reply: args.reply.trim(), action, skills_used: [...new Set(used)].map(id => ({ id, title: compiled.skills.find(skill => skill.id === id).title })) };
-}
-
-async function callGemini(ai, fetcher, payload, log) {
-  const signal = AbortSignal.timeout(45000), started = Date.now();
-  let status;
-  try {
-    const response = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${SIMULATOR_MODEL}:generateContent`, {
-      method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': ai.key }, body: JSON.stringify(payload) });
-    status = response.status;
-    if (!response.ok) {
-      await response.body?.cancel();
-      if (status === 429) throw new ApiError(503, 'AI_PROVIDER_LIMIT', 'O limite do Gemini foi atingido. Tente mais tarde.');
-      throw new ApiError(503, 'AI_UNAVAILABLE', 'O Gemini não respondeu. Tente de novo.');
-    }
-    return await boundedJson(response);
-  } catch (error) {
-    log({ event: 'agent_simulation_failed', code: signal.aborted ? 'TIMEOUT' : error instanceof ApiError ? error.code : 'NETWORK_ERROR', http_status: status ?? null, elapsed_ms: Date.now() - started });
-    if (error instanceof ApiError) throw error;
-    throw new ApiError(503, 'AI_UNAVAILABLE', 'O Gemini não respondeu. Tente de novo.');
-  }
 }

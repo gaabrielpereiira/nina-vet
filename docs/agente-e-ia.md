@@ -22,6 +22,9 @@ mensagem pelo WhatsApp ou mexe na agenda.
   responder. Horário de Brasília.
 - **Comportamento:** tom, emojis, tamanho das respostas, divisão em até três
   mensagens e espera antes de responder.
+- **Modelo de IA:** escolha entre **Gemini** (Google), **GPT** (OpenAI) e **Claude**
+  (Anthropic), e o modelo de cada uma; também aceita outro identificador do mesmo
+  fornecedor. Vale na hora para o simulador e, publicada, para o atendimento.
 - **Simulador:** conversa digitada como se fosse um tutor, com a configuração em
   edição (mesmo sem salvar) ou a publicada, e data/hora simulada. Mostra resposta,
   skills usadas, proposta de ação (com aviso se cair fora do horário) e o horário.
@@ -43,19 +46,39 @@ A validação fica em `server/src/agent-config.mjs`, usado pela API e pela tela:
 campos exatos, limites, horários sem sobreposição, datas válidas e recusa de
 textos com aparência de senha ou chave. A comparação ignora a ordem das chaves.
 
+## IAs disponíveis
+
+Cada IA precisa da própria chave na API (`nina-api`, aba Environment do Dokploy,
+cadastrada pela administração): `GEMINI_API_KEY` (já existente), `OPENAI_API_KEY` e
+`ANTHROPIC_API_KEY`. Todas exigem `AI_TESTS_ENABLED=true`. Sem a chave, ou com uma
+chave mal formada, só aquela IA fica indisponível; a tela mostra "Falta configurar".
+Mudar uma variável exige republicar a API.
+
+- **Gemini:** `generateContent`, chamada de ferramenta obrigatória.
+- **GPT:** Responses API (`/v1/responses`), ferramentas `strict`, uma chamada
+  obrigatória e `store: false` (a OpenAI não guarda a conversa).
+- **Claude:** biblioteca oficial `@anthropic-ai/sdk` (1.8.0), ferramentas `strict`.
+  Os modelos atuais não aceitam chamada obrigatória: a instrução pede uma ferramenta
+  e um texto simples vale como resposta comum. Esforço `medium`; nos modelos que
+  aceitam, desvio automático para outro modelo quando um recusa (`fallbacks`).
+
+Modelos da lista conferidos nas páginas oficiais em 30/11/2026. Versões salvas antes
+da escolha de IA (schema 1) valem como Gemini 3.5 Flash-Lite. Não há nova tentativa
+automática paga em nenhuma IA.
+
 ## Simulador e privacidade
 
-O simulador envia ao Google Gemini (`gemini-3.5-flash-lite`, a mesma chave dos
-Testes da Nina) o texto montado com: regras fixas, identidade, prompt, horários,
+O simulador envia à empresa da IA escolhida (Google, OpenAI ou Anthropic) o texto
+montado com: regras fixas, identidade, prompt, horários,
 skills ativas, ações ativas e, com "informar valores", nome e valor dos
 procedimentos ativos. Também vão as mensagens digitadas. A tela pede para não usar
 dados reais de tutores. Limite compartilhado com os Testes da Nina: 3 por minuto e
 10 por dia por administrador (20 por dia na clínica). Fora do horário, a regra da
 clínica decide antes da IA (mensagem fixa ou silêncio, sem chamar o Gemini).
 
-No ambiente local, `dev-local/api.mjs` usa uma **IA simulada**
-(`simulatedGemini`), com chave sintética `dev-local-…`: nada sai da máquina e as
-respostas começam com "(IA simulada)".
+No ambiente local, `dev-local/api.mjs` usa **IAs simuladas** (`simulatedGemini`),
+nos formatos do Gemini, do GPT e do Claude, com chaves sintéticas `dev-local-…`: nada
+sai da máquina e as respostas começam com "(Gemini/GPT/Claude simulado)".
 
 ## Publicação
 

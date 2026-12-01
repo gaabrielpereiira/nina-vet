@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Bot, CalendarClock, CheckCircle2, ChevronDown, Clock, Eye, History, Plus, RotateCcw, Send, Sparkles, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
-import { actionInfo, actionKeys, changedSections, checkAgentConfig, clinicClock, clockFromLocal, compileInstruction, emojiModes, fixedRules, LIMITS,
-  outsideModes, replyLengths, scheduleStatus, sectionLabels, stableJson, tones, weekdays } from '../../server/src/agent-config.mjs';
+import { ArrowDown, ArrowUp, Bot, BrainCircuit, CalendarClock, CheckCircle2, ChevronDown, Clock, Eye, History, Plus, RotateCcw, Send, Sparkles, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
+import { actionInfo, actionKeys, aiCatalog, changedSections, checkAgentConfig, clinicClock, clockFromLocal, compileInstruction, emojiModes, fixedRules, LIMITS,
+  modelLabel, outsideModes, replyLengths, scheduleStatus, sectionLabels, stableJson, tones, weekdays } from '../../server/src/agent-config.mjs';
 import { useNativeAuth } from './NativeAuth';
 import { client } from './client';
-import { ClientError, type AgentActionKey, type AgentConfig, type AgentDay, type AgentSkill, type AgentStudio, type AgentStudioVersion, type ConfigProblem } from './api-client';
+import { ClientError, type AgentActionKey, type AgentConfig, type AgentDay, type AgentProvider, type AgentSkill, type AgentStudio, type AgentStudioVersion, type ConfigProblem } from './api-client';
 import { AgentSettingsPage } from './AgentSettingsPage';
 import { VetsoftConnectionPanel } from './VetsoftConnectionPanel';
 import { actionDetails, isStudioTab, localInput, moveItem, newSkillId, problemAt, problemsUnder, simulationMessages, skillSuggestions, studioTabs, tabOf,
@@ -52,6 +52,9 @@ function Overview({ studio, edit, problems, go, changed, now }: { studio: AgentS
         <p className={changed.length ? 'studio-tag pending' : 'studio-tag'}>{changed.length ? 'Rascunho difere em: ' + changed.map(key => sectionLabels[key as keyof typeof sectionLabels]).join(', ') : 'Rascunho igual à versão publicada'}</p></section>
       <section className="studio-card"><h3><Clock size={17} aria-hidden="true" /> Agora na clínica</h3><p className={'studio-big ' + (status.open ? 'open' : 'closed')}>{status.open ? 'Aberta' : 'Fechada'}</p>
         <p className="muted">{status.label}{status.special ? ` · ${status.special}` : ''}</p><button type="button" className="link-button" onClick={() => go('horarios')}>Ver horários</button></section>
+      <section className="studio-card"><h3><BrainCircuit size={17} aria-hidden="true" /> Modelo de IA</h3><p className="studio-big">{modelLabel(edit.ai)}</p>
+        <p className="muted">{aiCatalog[edit.ai.provider].company}{studio.simulator?.providers?.[edit.ai.provider] ? ' · conectado' : ' · falta configurar a chave'}</p>
+        <button type="button" className="link-button" onClick={() => go('ia')}>Trocar de IA</button></section>
       <section className="studio-card"><h3><Sparkles size={17} aria-hidden="true" /> Skills e ações</h3><p className="studio-big">{skills} {skills === 1 ? 'skill ativa' : 'skills ativas'}</p>
         <p className="muted">Ações: {actionKeys.filter(key => edit.actions[key as AgentActionKey].enabled).map(key => actionInfo[key as AgentActionKey].title.toLowerCase()).join(', ')}.</p>
         <button type="button" className="link-button" onClick={() => go('skills')}>Editar skills</button></section>
@@ -189,6 +192,35 @@ function BehaviorTab({ edit, set, problems }: { edit: AgentConfig; set: Edit; pr
       <Problem text={problemAt(problems, 'behavior.delay')} /></section></div>;
 }
 
+function AiTab({ edit, set, problems, providers }: { edit: AgentConfig; set: Edit; problems: ConfigProblem[]; providers?: Record<AgentProvider, boolean> }) {
+  const choose = (provider: AgentProvider, model: string) => set(c => ({ ...c, ai: { provider, model } }));
+  const current = edit.ai;
+  const custom = !aiCatalog[current.provider].models.some(item => item.id === current.model);
+  return <div className="studio-stack">
+    <section className="studio-card"><h2>Qual IA a Nina usa</h2>
+      <p className="muted">A escolha vale na hora para o simulador e, depois de publicada, para o atendimento. Cada IA cobra à parte, na conta da empresa dela.</p>
+      <Problem text={problemAt(problems, 'ai.provider') ?? problemAt(problems, 'ai.model')} /></section>
+    <div className="studio-ai" role="radiogroup" aria-label="Inteligência artificial">
+      {(Object.keys(aiCatalog) as AgentProvider[]).map(provider => {
+        const info = aiCatalog[provider], selected = current.provider === provider, connected = providers?.[provider] ?? false;
+        return <section key={provider} className={'studio-ai-card' + (selected ? ' selected' : '')}>
+          <header><label className="studio-ai-pick"><input type="radio" name="ai-provider" checked={selected} onChange={() => choose(provider, info.models[0].id)} />
+            <span><strong>{info.label}</strong><small>{info.company}</small></span></label>
+            <span className={'studio-tag' + (connected ? '' : ' pending')}>{connected ? 'Conectado' : 'Falta configurar'}</span></header>
+          {!connected && <p className="studio-hint">Para usar, a chave <code>{info.key}</code> precisa ser cadastrada no servidor (nina-api, no Dokploy).</p>}
+          <div className="studio-radios" role="radiogroup" aria-label={'Modelos do ' + info.label}>
+            {info.models.map(model => <label key={model.id}><input type="radio" name={'model-' + provider} checked={selected && current.model === model.id} onChange={() => choose(provider, model.id)} />
+              <span><strong>{model.label}</strong> <small className="muted">{model.note}</small></span></label>)}
+            <label><input type="radio" name={'model-' + provider} checked={selected && custom} onChange={() => choose(provider, selected && custom ? current.model : '')} /> <span><strong>Outro modelo</strong> <small className="muted">digite o identificador</small></span></label>
+          </div>
+          {selected && custom && <Input label={`Identificador do modelo (${info.label})`} value={current.model} max={64} problem={problemAt(problems, 'ai.model')} onChange={value => choose(provider, value.trim())} />}
+        </section>;
+      })}
+    </div>
+    <p className="studio-hint">No simulador, a conversa e a configuração vão para a empresa da IA escolhida. Na GPT, o pedido vai marcado para não ficar guardado.</p>
+  </div>;
+}
+
 function Simulator({ studio, edit, problems, turns, setTurns }: { studio: AgentStudio; edit: AgentConfig; problems: ConfigProblem[]; turns: SimTurn[]; setTurns: (change: (turns: SimTurn[]) => SimTurn[]) => void }) {
   const [source, setSource] = useState<'editing' | 'published'>('editing');
   const [at, setAt] = useState('');
@@ -197,7 +229,10 @@ function Simulator({ studio, edit, problems, turns, setTurns }: { studio: AgentS
   const [error, setError] = useState<string | null>(null);
   const log = useRef<HTMLOListElement>(null);
   useEffect(() => { log.current?.lastElementChild?.scrollIntoView({ block: 'nearest' }); }, [turns, busy]);
-  const blocked = !studio.simulator?.enabled ? 'O simulador está desligado: a conexão com o Gemini não está configurada neste servidor.' :
+  const ai = source === 'published' && studio.published ? studio.published.payload.ai : edit.ai;
+  const info = aiCatalog[ai.provider];
+  const blocked = !studio.simulator?.enabled ? 'O simulador está desligado: as IAs não estão ligadas neste servidor.' :
+    !studio.simulator.providers?.[ai.provider] ? `O ${info.label} não está configurado no servidor: falta a chave ${info.key}. Troque de IA na aba Modelo de IA ou cadastre a chave.` :
     source === 'editing' && problems.length ? 'Corrija as pendências da configuração antes de simular.' : source === 'published' && !studio.published ? 'Ainda não há versão publicada.' : null;
   const send = async () => {
     const text = draft.trim();
@@ -207,7 +242,7 @@ function Simulator({ studio, edit, problems, turns, setTurns }: { studio: AgentS
     setTurns(() => next); setDraft(''); setBusy(true); setError(null);
     try {
       const result = await client.simulateAgent({ source, payload: source === 'editing' ? edit : null, at: at || null, messages: simulationMessages(next) });
-      setTurns(list => [...list, { from: 'nina', text: result.reply ?? '', parts: result.parts, meta: { skills: result.skills_used.map(skill => skill.title),
+      setTurns(list => [...list, { from: 'nina', text: result.reply ?? '', parts: result.parts, meta: { model: result.model_label, skills: result.skills_used.map(skill => skill.title),
         action: result.action && { title: result.action.title, details: actionDetails(result.action.details), warnings: result.action.warnings },
         schedule: result.schedule.label, open: result.schedule.open, note: result.note, provider: result.provider_called, elapsed: result.elapsed_ms } }]);
     } catch (failure) {
@@ -216,7 +251,7 @@ function Simulator({ studio, edit, problems, turns, setTurns }: { studio: AgentS
     } finally { setBusy(false); }
   };
   return <div className="studio-sim">
-    <section className="studio-card warn"><TriangleAlert size={20} aria-hidden="true" /><div><p><strong>Teste sem envio.</strong> Nada vai para o WhatsApp. A conversa e a configuração vão para o Google Gemini: não use nomes, telefones ou dados reais de tutores.</p>
+    <section className="studio-card warn"><TriangleAlert size={20} aria-hidden="true" /><div><p><strong>Teste sem envio.</strong> Nada vai para o WhatsApp. A conversa e a configuração vão para a {info.company} ({modelLabel(ai)}): não use nomes, telefones ou dados reais de tutores.</p>
       <p className="muted">Limite compartilhado com os Testes da Nina: 3 por minuto e 10 por dia por administrador.</p></div></section>
     <div className="studio-sim-controls">
       <Choice<'editing' | 'published'> label="Configuração" value={source} options={{ editing: 'Em edição (inclui o que não foi salvo)', published: studio.published ? `Versão publicada ${studio.published.version}` : 'Versão publicada' }} onChange={setSource} />
@@ -230,6 +265,7 @@ function Simulator({ studio, edit, problems, turns, setTurns }: { studio: AgentS
         <li key={index} className="sim-turn"><span className="sr-only">{edit.identity.assistant_name}:</span>
           {turn.parts.length ? turn.parts.map((part, at) => <p key={at} className="sim-bubble nina">{part}</p>) : <p className="sim-bubble silent">Sem resposta</p>}
           <div className="sim-meta">{turn.meta.note && <span className="studio-tag pending">{turn.meta.note}</span>}
+            {turn.meta.model && <span className="studio-tag model">{turn.meta.model}</span>}
             <span className={'studio-tag ' + (turn.meta.open ? '' : 'pending')}>{turn.meta.schedule}</span>
             {turn.meta.skills.map(skill => <span key={skill} className="studio-tag skill"><Sparkles size={12} aria-hidden="true" /> {skill}</span>)}
             {turn.meta.provider && turn.meta.elapsed !== undefined && <span className="studio-tag">{(turn.meta.elapsed / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} s</span>}</div>
@@ -256,6 +292,7 @@ function VersionDialog({ version, close, restore, busy }: { version: AgentStudio
       <button type="button" className="icon-button" onClick={close} aria-label="Fechar"><X size={18} /></button></header>
     <div className="studio-dialog-body">
       <p><strong>Assistente:</strong> {config.identity.assistant_name} · {config.identity.company_name}</p>
+      <p><strong>IA:</strong> {config.ai ? modelLabel(config.ai) : 'Gemini 3.5 Flash-Lite'}</p>
       <p><strong>Skills:</strong> {config.skills.length ? config.skills.map(skill => skill.title + (skill.enabled ? '' : ' (desligada)')).join(', ') : 'nenhuma'}</p>
       <p><strong>Ações:</strong> {actionKeys.filter(key => config.actions[key as AgentActionKey].enabled).map(key => actionInfo[key as AgentActionKey].title).join(', ')}</p>
       <TextArea label="Prompt central" value={config.prompt} max={LIMITS.prompt} rows={12} readOnly />
@@ -386,6 +423,7 @@ export function AgentStudioPage() {
       {tab === 'skills' && <SkillsTab edit={edit} set={set} problems={problems} procedures={studio.procedures} />}
       {tab === 'horarios' && <ScheduleTab edit={edit} set={set} problems={problems} now={now} />}
       {tab === 'comportamento' && <BehaviorTab edit={edit} set={set} problems={problems} />}
+      {tab === 'ia' && <AiTab edit={edit} set={set} problems={problems} providers={studio.simulator?.providers} />}
       {tab === 'simulador' && <Simulator studio={studio} edit={edit} problems={problems} turns={turns} setTurns={setTurns} />}
       {tab === 'versoes' && <section className="studio-card"><h2>Versões publicadas</h2>
         <p className="muted">Cada publicação fica guardada e não pode ser alterada. Uma versão antiga volta como rascunho, para revisar antes de publicar de novo.</p>

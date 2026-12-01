@@ -27,7 +27,7 @@ test('agent config: every field is checked, problems point to the field and noth
   const cases = [
     [{ prompt: '   ' }, 'prompt'], [{ prompt: 'x'.repeat(40001) }, 'prompt'], [{ prompt: 'ok\u0007' }, 'prompt'], [{ prompt: 'Bearer abcdefghijklmnop' }, 'prompt'],
     [{ identity: { ...config.identity, assistant_name: 'Ni\nna' } }, 'identity.assistant_name'], [{ identity: { ...config.identity, tone: 'grosso' } }, 'identity.tone'],
-    [{ identity: { ...config.identity, extra: 1 } }, 'identity'], [{ schema: 2 }, 'schema'],
+    [{ identity: { ...config.identity, extra: 1 } }, 'identity'], [{ schema: 3 }, 'schema'],
     [{ skills: [{ id: 'A', title: 'x', when: 'y', content: 'z', enabled: true }] }, 'skills.0'],
     [{ skills: [{ id: 'a', title: 'X', when: 'y', content: 'z', enabled: true }, { id: 'b', title: ' x ', when: 'y', content: 'z', enabled: true }] }, 'skills.1.title'],
     [{ skills: Array.from({ length: 31 }, (_, i) => ({ id: 's' + i, title: 't' + i, when: 'w', content: 'c', enabled: true })) }, 'skills'],

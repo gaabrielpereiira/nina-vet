@@ -126,29 +126,41 @@ export function simulatedProvider(config, send, log = () => {}) {
   };
 }
 
-// IA SIMULADA para o ambiente local: responde no formato do Gemini sem sair da
-// máquina. Serve para testar telas, nunca para avaliar a qualidade das respostas.
+// IA SIMULADA para o ambiente local: responde no formato do Gemini, do GPT e do
+// Claude sem sair da máquina. Serve para testar telas, nunca a qualidade das respostas.
 export function simulatedGemini(log = () => {}) {
   const tomorrow = () => new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const hosts = { 'generativelanguage.googleapis.com': 'gemini', 'api.openai.com': 'openai', 'api.anthropic.com': 'anthropic' };
   return async (url, init) => {
-    if (!String(url).startsWith('https://generativelanguage.googleapis.com/')) throw new Error('Rede externa bloqueada no ambiente local.');
+    const provider = hosts[new URL(String(url)).host];
+    if (!provider) throw new Error('Rede externa bloqueada no ambiente local.');
     const body = JSON.parse(init.body);
-    const last = [...body.contents].reverse().find(item => item.role === 'user')?.parts?.[0]?.text ?? '';
+    const turns = provider === 'gemini' ? body.contents.map(item => ({ role: item.role, text: item.parts?.[0]?.text ?? '' }))
+      : provider === 'openai' ? body.input.map(item => ({ role: item.role, text: item.content })) : body.messages.map(item => ({ role: item.role, text: item.content }));
+    const last = [...turns].reverse().find(item => item.role === 'user')?.text ?? '';
     const lower = last.toLowerCase();
-    const tools = body.tools?.[0]?.functionDeclarations ?? [];
-    log({ event: 'gemini_simulado', tools: tools.length });
-    const reply = text => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [text] } }] });
-    if (!tools.length) return reply({ text: '(IA simulada) Olá! Esta resposta foi gerada localmente, sem IA de verdade.' });
-    const skills = tools[0].parameters.properties.skills_used?.items?.enum ?? [];
-    const used = skills.filter(id => id.split('-').some(word => word.length > 3 && lower.includes(word.slice(0, 5))));
-    const shared = skills.length ? { skills_used: used } : {};
-    const has = name => tools.some(tool => tool.name === name);
-    const call = (name, args) => reply({ functionCall: { name, args: { ...args, ...shared } } });
-    if (/urg|respira|sangr|humano|atendente|pessoa/.test(lower)) return call('request_human_handoff',
-      { reply: '(IA simulada) Vou chamar alguém da equipe para falar com você.', reason: 'Pedido do tutor', urgent: /urg|respira|sangr/.test(lower) });
-    if (/marcar|agendar|consulta/.test(lower) && has('propose_appointment')) return call('propose_appointment',
-      { reply: '(IA simulada) Anotei o pedido. A equipe confirma o horário com você.', pet_name: 'Animal do teste', date: tomorrow(), time: '10:00' });
-    if (/cancel/.test(lower) && has('propose_cancellation')) return call('propose_cancellation', { reply: '(IA simulada) Vou passar o cancelamento para a equipe.', current: 'Consulta informada pelo tutor' });
-    return call('reply_to_tutor', { reply: `(IA simulada) Recebi: “${last.slice(0, 80)}”.${used.length ? '\n\nUsei as skills marcadas abaixo.' : ''}` });
+    const tools = provider === 'gemini' ? body.tools?.[0]?.functionDeclarations ?? [] : body.tools ?? [];
+    const schemaOf = tool => tool.parameters ?? tool.input_schema ?? {};
+    const name = { gemini: 'Gemini', openai: 'GPT', anthropic: 'Claude' }[provider];
+    log({ event: 'ia_simulada', provider, tools: tools.length });
+    let call;
+    if (tools.length) {
+      const props = schemaOf(tools[0]).properties ?? {};
+      const skills = props.skills_used?.items?.enum ?? [];
+      const used = skills.filter(id => id.split('-').some(word => word.length > 3 && lower.includes(word.slice(0, 5))));
+      const has = tool => tools.some(item => item.name === tool);
+      const with_ = (tool, args) => ({ name: tool, args: { ...args, ...(skills.length ? { skills_used: used } : {}) } });
+      call = /urg|respira|sangr|humano|atendente|pessoa/.test(lower) ? with_('request_human_handoff', { reply: `(${name} simulado) Vou chamar alguém da equipe.`, reason: 'Pedido do tutor', urgent: /urg|respira|sangr/.test(lower) })
+        : /marcar|agendar|consulta/.test(lower) && has('propose_appointment') ? with_('propose_appointment', { reply: `(${name} simulado) Anotei. A equipe confirma o horário.`, pet_name: 'Animal do teste', date: tomorrow(), time: '10:00', service: '' })
+        : /cancel/.test(lower) && has('propose_cancellation') ? with_('propose_cancellation', { reply: `(${name} simulado) Vou passar o cancelamento para a equipe.`, current: 'Consulta informada', reason: '' })
+        : with_('reply_to_tutor', { reply: `(${name} simulado) Recebi: “${last.slice(0, 80)}”.${used.length ? '\n\nUsei as skills marcadas abaixo.' : ''}` });
+    }
+    const json = data => Response.json(data, { headers: { 'request-id': 'req_local' } });
+    if (provider === 'openai') return json({ id: 'resp_local', model: body.model, status: 'completed', output: call
+      ? [{ type: 'function_call', id: 'fc_local', call_id: 'call_local', name: call.name, arguments: JSON.stringify(call.args), status: 'completed' }]
+      : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '(GPT simulado) Olá!' }] }] });
+    if (provider === 'anthropic') return json({ id: 'msg_local', type: 'message', role: 'assistant', model: body.model, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+      content: call ? [{ type: 'tool_use', id: 'toolu_local', name: call.name, input: call.args }] : [{ type: 'text', text: '(Claude simulado) Olá!' }], stop_reason: call ? 'tool_use' : 'end_turn' });
+    return json({ candidates: [{ finishReason: 'STOP', content: { parts: [call ? { functionCall: call } : { text: '(IA simulada) Olá! Resposta gerada localmente.' }] } }] });
   };
 }

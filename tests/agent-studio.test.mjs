@@ -9,7 +9,7 @@ import { readConfig } from '../server/src/config.mjs';
 import { fictionalSettings } from './support/agent-settings-fixture.mjs';
 
 const env = { NODE_ENV: 'production', API_ORIGIN: 'https://api.nina.example.com', FRONTEND_ORIGIN: 'https://nina.example.com',
-  DATABASE_URL: 'postgresql://nina_app:synthetic@localhost/nina', AI_TESTS_ENABLED: 'true', GEMINI_API_KEY: 'synthetic-gemini-key-000000' };
+  DATABASE_URL: 'postgresql://nina_app:synthetic@localhost/nina', AI_TESTS_ENABLED: 'true', GEMINI_API_KEY: 'synthetic-gemini-key-000000', OPENAI_API_KEY: 'sk-synthetic-openai-key-0000' };
 const config = readConfig(env), admin = randomUUID(), staff = randomUUID(), token = 'x'.repeat(43), staffToken = 'y'.repeat(43);
 const adapter = pg => ({ query: async (sql, args = []) => (await pg.query(sql, args)).rows, exec: sql => pg.exec(sql), transaction: fn => pg.transaction(tx => fn(adapter(tx))) });
 const roles = ['runtime-role.sql', 'agent-settings-role.sql', 'clinic-runtime-role.sql', 'agent-studio-role.sql'];
@@ -42,7 +42,7 @@ beforeEach(async () => {
   calls = []; answer = () => functionCall('reply_to_tutor', { reply: 'Olá! Posso ajudar.' });
   await db.exec('SET ROLE nina_app');
   app = createApp({ db, config, migrations, log: () => {},
-    aiFetch: async (url, init) => { calls.push({ url, body: JSON.parse(init.body), key: init.headers['x-goog-api-key'] }); return Response.json(answer(calls.at(-1).body)); },
+    aiFetch: async (url, init) => { calls.push({ url: String(url), body: JSON.parse(init.body), key: new Headers(init.headers).get('x-goog-api-key') }); return Response.json(answer(calls.at(-1).body)); },
     whatsappFetch: () => { throw new Error('O simulador nunca fala com o WhatsApp'); } });
 });
 after(async () => { await pg.close(); });
@@ -173,6 +173,38 @@ test('agent studio: closed hours follow the clinic rule, and malformed answers o
   answer = () => functionCall('reply_to_tutor', { reply: 'Versão publicada.' });
   await db.exec('RESET ROLE; TRUNCATE nina_auth.login_windows; SET ROLE nina_app');
   assert.equal((await json('/v1/agent/simulate', { body: { source: 'published', payload: null, at: '2026-12-02T10:00', messages } })).body.reply, 'Versão publicada.');
+});
+
+test('agent studio: the chosen AI answers the simulation and versions saved before the choice read as Gemini', async () => {
+  const data = await studio();
+  assert.deepEqual(data.simulator.providers, { gemini: true, openai: true, anthropic: false });
+  assert.deepEqual(data.draft.payload.ai, { provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+  const messages = [{ from: 'tutor', text: 'Oi' }], at = '2026-12-02T10:00';
+  const gpt = { ...data.draft.payload, ai: { provider: 'openai', model: 'gpt-6.2-sol' } };
+  answer = () => ({ id: 'resp_1', model: 'gpt-6.2-sol', status: 'completed', output: [{ type: 'function_call', call_id: 'c', name: 'reply_to_tutor', arguments: JSON.stringify({ reply: 'Oi pelo GPT' }) }] });
+  const result = await json('/v1/agent/simulate', { body: { source: 'editing', payload: gpt, at, messages } });
+  assert.deepEqual([result.status, result.body.reply, result.body.provider, result.body.model_label], [200, 'Oi pelo GPT', 'openai', 'GPT-6.2 Sol']);
+  assert.equal(calls.at(-1).url, 'https://api.openai.com/v1/responses');
+  assert.ok(calls.at(-1).body.instructions.startsWith('Regras fixas da Nina'));
+  const off = await json('/v1/agent/simulate', { body: { source: 'editing', payload: { ...gpt, ai: { provider: 'anthropic', model: 'claude-opus-5-5' } }, at, messages } });
+  assert.deepEqual([off.status, off.body.error.code], [503, 'AGENT_AI_OFF']);
+  assert.match(off.body.error.message, /ANTHROPIC_API_KEY/);
+  assert.equal(calls.length, 1);
+  const mixed = await json('/v1/agent/studio/draft', { body: { revision: data.draft.revision, payload: { ...gpt, ai: { provider: 'openai', model: 'claude-opus-5-5' } } } });
+  assert.deepEqual([mixed.status, mixed.body.error.problems[0].field], [422, 'ai.model']);
+  // Rows saved before this change have schema 1 and no AI: they read and restore as Gemini.
+  await owner(async () => {
+    const [{ payload }] = await db.query('SELECT payload FROM nina_agent.config_versions WHERE version=1');
+    const { ai, ...old } = payload;
+    const legacy = JSON.stringify({ ...old, schema: 1 });
+    await db.query("UPDATE nina_agent.config_versions SET payload=$1::text::jsonb,payload_sha256=encode(sha256(convert_to($1::text::jsonb::text,'UTF8')),'hex') WHERE version=1", [legacy]);
+    await db.query('UPDATE nina_agent.config_draft SET payload=$1::text::jsonb', [legacy]);
+  });
+  const again = await studio();
+  assert.deepEqual([again.changed, again.draft.payload.schema, again.published.payload.ai.provider], [[], 2, 'gemini']);
+  assert.equal((await json('/v1/agent/studio/publish', { body: { revision: again.draft.revision, note: 'Igual' } })).body.error.code, 'AGENT_NOTHING_TO_PUBLISH');
+  const restored = await json('/v1/agent/studio/restore', { body: { revision: again.draft.revision, version: 1 } });
+  assert.deepEqual([restored.status, restored.body.payload.schema, restored.body.payload.ai.model], [200, 2, 'gemini-3.5-flash-lite']);
 });
 
 test('agent studio: JSON goes to the database as text, so every driver stores an object', async () => {

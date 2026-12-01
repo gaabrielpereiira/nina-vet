@@ -101,6 +101,8 @@ DATABASE_SSL=disable
 # IA SIMULADA (scripts/dev-local/simulator.mjs): a chave é sintética e nada sai da máquina.
 AI_TESTS_ENABLED=true
 GEMINI_API_KEY=dev-local-$(openssl rand -hex 16)
+OPENAI_API_KEY=dev-local-$(openssl rand -hex 16)
+ANTHROPIC_API_KEY=dev-local-$(openssl rand -hex 16)
 VETSOFT_READ_ONLY_ENABLED=false
 EMAIL_ENABLED=false
 WHATSAPP_PILOT_ENABLED=false

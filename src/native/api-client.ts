@@ -15,8 +15,10 @@ export interface AgentInterval { start: string; end: string }
 export interface AgentDay { open: boolean; intervals: AgentInterval[] }
 export interface AgentSkill { id: string; title: string; when: string; content: string; enabled: boolean }
 export type AgentActionKey = 'handoff' | 'prices' | 'appointment' | 'reschedule' | 'cancellation';
+export type AgentProvider = 'gemini' | 'openai' | 'anthropic';
 export interface AgentConfig {
-  schema: 1;
+  schema: 2;
+  ai: { provider: AgentProvider; model: string };
   identity: { assistant_name: string; company_name: string; tone: 'acolhedor' | 'profissional' | 'descontraido'; emojis: 'nunca' | 'poucos' | 'livre' };
   prompt: string;
   skills: AgentSkill[];
@@ -28,14 +30,14 @@ export interface AgentConfig {
 export interface AgentStudioVersion { version: number; note: string; published_at: string; published_by: string; payload_sha256: string }
 export interface AgentStudio {
   available: boolean; writable: boolean; automatic_replies_enabled: false; appointment_actions_enabled: false;
-  simulator?: { enabled: boolean; model: string };
+  simulator?: { enabled: boolean; providers: Record<AgentProvider, boolean> };
   draft?: { payload: AgentConfig; revision: number; based_on: number | null; updated_at: string; updated_by: string } | null;
   published?: (AgentStudioVersion & { payload: AgentConfig }) | null;
   changed?: string[]; versions?: AgentStudioVersion[]; procedures?: { active: number; priced: number };
 }
 export interface AgentSimulation {
   simulated: true; outbound_messages: 0; clinical_writes: 0; provider_called: boolean; reply: string | null; parts: string[];
-  note?: string; model?: string; elapsed_ms?: number; schedule: { open: boolean; label: string; special: string | null; date: string; time: string };
+  note?: string; provider?: AgentProvider; model?: string; model_label?: string; elapsed_ms?: number; schedule: { open: boolean; label: string; special: string | null; date: string; time: string };
   skills_used: { id: string; title: string }[];
   action: { name: string; title: string; details: Record<string, string | boolean>; warnings: string[] } | null;
 }

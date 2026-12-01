@@ -64,6 +64,14 @@ function aiTestConfig(env) {
   return Object.freeze({ enabled: true, key: env.GEMINI_API_KEY });
 }
 
+// IAs da área Agente & IA. Valem só com AI_TESTS_ENABLED; cada chave é opcional e,
+// ausente ou mal formada, deixa só aquela IA indisponível, sem derrubar a API.
+function aiProviderConfig(env, tests) {
+  const key = value => /^[A-Za-z0-9_-]{20,300}$/.test(value ?? '') ? value : null;
+  const entry = value => Object.freeze(tests.enabled && value ? { key: value } : {});
+  return Object.freeze({ gemini: entry(tests.enabled ? tests.key : null), openai: entry(key(env.OPENAI_API_KEY)), anthropic: entry(key(env.ANTHROPIC_API_KEY)) });
+}
+
 function vetsoftReadOnlyConfig(env) {
   if (!flag(env, 'VETSOFT_READ_ONLY_ENABLED')) return Object.freeze({ enabled: false });
   const tenant = env.VETSOFT_TENANT;
@@ -117,6 +125,7 @@ export function readConfig(env = process.env) {
   if ((inboxEnabled&&!processing)||(inboxWritable&&!inboxEnabled)) throw new Error('Invalid WhatsApp inbox flags');
   if(processing&&!mediaEnabled)throw new Error('Channel processing requires MEDIA_ENABLED');
   if(mediaEnabled&&(!isAbsolute(env.MEDIA_STORAGE_DIR??'')||env.MEDIA_STORAGE_DIR==='/'))throw new Error('Invalid MEDIA_STORAGE_DIR');
+  const aiTests = aiTestConfig(env);
   return Object.freeze({
     production,
     port: integer(env.PORT, 3000, 1, 65535, 'PORT'),
@@ -129,7 +138,8 @@ export function readConfig(env = process.env) {
     loginAccountLimit: 10,
     loginGlobalLimit: 200,
     email: emailConfig(env),
-    aiTests: aiTestConfig(env),
+    aiTests,
+    aiProviders: aiProviderConfig(env, aiTests),
     vetsoftReadOnly: vetsoftReadOnlyConfig(env),
     whatsappPilot: whatsappPilotConfig(env, processing),
     staffInbox: Object.freeze({ enabled:inboxEnabled, writable:inboxWritable }),
