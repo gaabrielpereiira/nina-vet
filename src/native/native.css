@@ -35,3 +35,5 @@
 .agent-prompt { width: 100%; resize: vertical; border: 1px solid var(--border); border-radius: 9px; padding: 16px; color: inherit; background: #f8fbfa; font: inherit; line-height: 1.7; }
 .agent-prompt:focus-visible { outline: 3px solid #4bada1; outline-offset: 3px; }
 @media(max-width:600px) { .agent-panel { padding: 18px; } .agent-summary { grid-template-columns: 1fr; } }
+.update-notice{position:fixed;z-index:20;right:20px;bottom:20px;display:flex;align-items:center;gap:12px;max-width:min(480px,calc(100vw - 40px));padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px rgba(22,50,56,.18);color:var(--muted);font-size:.86rem;line-height:1.4}.update-notice>svg{flex:none;color:var(--primary)}.update-notice p{margin:0}.update-notice strong{display:block;color:#163238}.update-actions{display:flex;flex:none;gap:8px}.update-notice .button{width:auto;min-height:36px;padding:7px 12px}
+@media(max-width:600px){.update-notice{left:12px;right:12px;bottom:12px;max-width:none;flex-wrap:wrap}.update-notice p{flex:1 1 200px}.update-actions{margin-left:auto}}

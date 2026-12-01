@@ -13,6 +13,7 @@ import { AiTestsPage } from './AiTestsPage';
 const AgentStudioPage = lazy(() => import('./AgentStudioPage').then(module => ({ default: module.AgentStudioPage })));
 import { client } from './client';
 import { Brand, ErrorNotice, Loading } from './ui';
+import { PageBoundary, UpdateNotice } from './UpdateNotice';
 
 function useUnreadConversations() {
   const [total, setTotal] = useState(0);
@@ -91,12 +92,12 @@ export default function NativeApp({ initialRecoveryToken = '' }: { initialRecove
       <Route path="/procedimentos" element={<ProceduresPage />} />
       <Route path="/nina/whatsapp" element={<WhatsAppPage />} />
       <Route path="/nina/testes" element={<AiTestsPage />} />
-      <Route path="/nina/agente" element={<Suspense fallback={<Loading>Carregando a área do agente…</Loading>}><AgentStudioPage /></Suspense>} />
+      <Route path="/nina/agente" element={<PageBoundary><Suspense fallback={<Loading>Carregando a área do agente…</Loading>}><AgentStudioPage /></Suspense></PageBoundary>} />
       <Route path="/nina/configuracoes" element={<Navigate to="/nina/agente" replace />} />
       <Route path="/contacts" element={<Navigate to="/contatos" replace />} />
       <Route path="/scheduling" element={<Navigate to="/agenda" replace />} />
       <Route path="/dashboard" element={<Navigate to="/contatos" replace />} />
       <Route path="*" element={<section className="panel empty"><h1>Página não encontrada</h1><Link to="/contatos">Voltar aos cadastros</Link></section>} />
     </Route>
-  </Routes></BrowserRouter></NativeAuthProvider>;
+  </Routes><UpdateNotice /></BrowserRouter></NativeAuthProvider>;
 }

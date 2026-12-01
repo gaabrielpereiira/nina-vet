@@ -24,6 +24,14 @@ const pdfResources: Plugin = {
   },
 };
 
+// Identificador de cada build, no código e numa meta do index.html. Quem estiver com
+// uma versão antiga aberta percebe a diferença e recebe o aviso para recarregar.
+const buildId = new Date().toISOString();
+const buildMeta: Plugin = {
+  name: 'build-id',
+  transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'nina-build', content: buildId }, injectTo: 'head' }],
+};
+
 export default defineConfig(({ mode }) => {
   return {
     server: {
@@ -34,8 +42,9 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       pdfResources,
+      buildMeta,
     ].filter(Boolean),
-    define: { __PDF_RESOURCES__: JSON.stringify('/' + pdfBase) },
+    define: { __PDF_RESOURCES__: JSON.stringify('/' + pdfBase), __BUILD_ID__: JSON.stringify(buildId) },
     worker: { format: 'es' },
     // Só no desenvolvimento: evita recarregar a página no primeiro uso.
     optimizeDeps: { include: ['mediabunny', 'pdfjs-dist/legacy/build/pdf.mjs', 'libheif-js/libheif/libheif.js'] },
