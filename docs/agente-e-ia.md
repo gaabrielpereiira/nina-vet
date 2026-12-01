@@ -104,3 +104,26 @@ apaga rascunho e versões; a configuração importada (0007) fica.
 
 Os arquivos de 30/11/2026 ficaram em `publicacao.local/` (fora do Git), ensaiados
 no PostgreSQL local a partir do mesmo estado da produção (10 migrações).
+
+## Agenda do VetSoft (horários livres, só leitura)
+
+Com **Propor agendamento** ou **Propor remarcação** ligada, a Nina recebe os horários
+livres dos próximos 7 dias: o horário de atendimento da clínica menos tudo o que está
+na agenda do VetSoft (`GET /agenda`, só leitura). Cada atendimento ocupa 30 minutos;
+hoje, só a partir de uma hora depois de agora. Evento cancelado não ocupa; evento só com
+data bloqueia o dia; qualquer evento que fique ocupando o horário, de qualquer
+profissional, bloqueia aquele horário para todos.
+
+- Da agenda só saem início, fim e situação. Nomes de tutores, animais e observações
+  são descartados antes de chegar à IA, ao navegador ou aos registros.
+- A resposta fica guardada 5 minutos e o token do VetSoft é reaproveitado (o VetSoft
+  bloqueia a conta com 5 logins em 15 minutos; a Nina usa no máximo 2).
+- Se o VetSoft não responder, vier em formato desconhecido ou grande demais, a Nina é
+  avisada de que a agenda não pôde ser consultada e não sugere horários.
+- Em **Skills → Propor agendamento**, **Ver horários livres da semana** mostra o que a
+  Nina veria agora. O simulador mostra a mesma informação em cada resposta e avisa
+  quando a Nina propõe um horário ocupado.
+- Nada é marcado, alterado ou cancelado no VetSoft: a equipe sempre finaliza.
+
+No ambiente local o VetSoft é simulado (`scripts/dev-local/simulator.mjs`) com uma
+agenda fictícia.

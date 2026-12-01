@@ -2,13 +2,13 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Bot, BrainCircuit, CalendarClock, CheckCircle2, ChevronDown, Clock, Eye, History, Plus, RotateCcw, Send, Sparkles, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
 import { actionInfo, actionKeys, aiCatalog, changedSections, checkAgentConfig, clinicClock, clockFromLocal, compileInstruction, emojiModes, fixedRules, LIMITS,
-  modelLabel, outsideModes, replyLengths, scheduleStatus, sectionLabels, stableJson, tones, weekdays } from '../../server/src/agent-config.mjs';
+  modelLabel, outsideModes, replyLengths, scheduleStatus, sectionLabels, stableJson, tones, weekdayOf, weekdays } from '../../server/src/agent-config.mjs';
 import { useNativeAuth } from './NativeAuth';
 import { client } from './client';
-import { ClientError, type AgentActionKey, type AgentAutomation, type AgentConfig, type AgentDay, type AgentProvider, type AgentSkill, type AgentStudio, type AgentStudioVersion, type ConfigProblem } from './api-client';
+import { ClientError, type AgentActionKey, type AgentAutomation, type AgentAvailability, type AgentConfig, type AgentDay, type AgentProvider, type AgentSkill, type AgentStudio, type AgentStudioVersion, type ConfigProblem } from './api-client';
 import { AgentSettingsPage } from './AgentSettingsPage';
 import { VetsoftConnectionPanel } from './VetsoftConnectionPanel';
-import { actionDetails, isStudioTab, localInput, moveItem, newSkillId, problemAt, problemsUnder, simulationMessages, skillSuggestions, studioTabs, tabOf,
+import { actionDetails, availabilityLabel, freeSlots, isStudioTab, localInput, moveItem, newSkillId, problemAt, problemsUnder, simulationMessages, skillSuggestions, studioTabs, tabOf,
   type SimTurn, type StudioTab } from './agent-studio-logic';
 import { dateLabel, ErrorNotice, Loading } from './ui';
 import './agent.css';
@@ -135,6 +135,29 @@ function SkillCard({ skill, index, total, set, problems, focus }: { skill: Agent
   </article>;
 }
 
+// Os horários livres que a Nina veria agora na agenda do VetSoft (só leitura).
+function AgendaPreview({ edit, blocked }: { edit: AgentConfig; blocked: boolean }) {
+  const [result, setResult] = useState<AgentAvailability | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const look = async () => {
+    setBusy(true); setError(null);
+    try { setResult(await client.agentAvailability(edit)); }
+    catch (failure) { setError(failure instanceof ClientError && failure.code === 'TOO_MANY_ATTEMPTS' ? 'Muitas consultas seguidas. Aguarde alguns minutos.' : errorText(failure)); }
+    finally { setBusy(false); }
+  };
+  const day = (date: string) => `${weekdays[weekdayOf(date)]}, ${date.slice(8, 10)}/${date.slice(5, 7)}`;
+  return <div className="agenda-preview">
+    <button type="button" className="button secondary" disabled={busy || blocked} title={blocked ? 'Corrija as pendências antes' : undefined} onClick={() => void look()}>
+      <CalendarClock size={16} aria-hidden="true" /> {busy ? 'Consultando o VetSoft…' : 'Ver horários livres da semana'}</button>
+    {error && <ErrorNotice message={error} />}
+    {result && (result.status !== 'ok' ? <p className="studio-problem" role="status"><TriangleAlert size={14} aria-hidden="true" /> {availabilityLabel(result)?.text}. A Nina não vai sugerir horários: ela pergunta a preferência do tutor e chama a equipe.</p> :
+      <div role="status"><p className="muted">Consultado no VetSoft às {new Date(result.checked_at!).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })}. Cada atendimento ocupa {result.slot} minutos; a Nina escolhe inícios dentro destas faixas. {freeSlots(result)} horários livres.</p>
+        {result.days.length ? <ul className="agenda-days">{result.days.map(item => <li key={item.date}><strong>{day(item.date)}</strong> {item.ranges.map(range => `${range.start}–${range.end}`).join(', ')}</li>)}</ul> :
+          <p className="studio-empty">Nenhum horário livre nos próximos {result.lookahead} dias.</p>}</div>)}
+  </div>;
+}
+
 function SkillsTab({ edit, set, problems, procedures }: { edit: AgentConfig; set: Edit; problems: ConfigProblem[]; procedures?: { active: number; priced: number } }) {
   const [focus, setFocus] = useState<string | null>(null);
   const add = (title = '', when = '') => {
@@ -159,6 +182,7 @@ function SkillsTab({ edit, set, problems, procedures }: { edit: AgentConfig; set
           <p className="muted">{info.detail}{key === 'prices' && procedures ? <> {procedures.active} procedimentos ativos, {procedures.priced} com valor. <Link to="/procedimentos">Ver procedimentos</Link></> : null}</p>
           {action.enabled && <TextArea label="Regras desta ação (opcional)" value={action.rules} max={LIMITS.rules} rows={2} problem={problemAt(problems, `actions.${key}.rules`)}
             onChange={rules => set(c => ({ ...c, actions: { ...c.actions, [key]: { ...c.actions[key as AgentActionKey], rules } } }))} />}
+          {key === 'appointment' && action.enabled && <AgendaPreview edit={edit} blocked={problems.length > 0} />}
           <Problem text={problemAt(problems, `actions.${key}`)} /></article>; })}
     </section></div>;
 }
@@ -279,7 +303,8 @@ function Simulator({ studio, edit, problems, turns, setTurns }: { studio: AgentS
       const result = await client.simulateAgent({ source, payload: source === 'editing' ? edit : null, at: at || null, messages: simulationMessages(next) });
       setTurns(list => [...list, { from: 'nina', text: result.reply ?? '', parts: result.parts, meta: { model: result.model_label, skills: result.skills_used.map(skill => skill.title),
         action: result.action && { title: result.action.title, details: actionDetails(result.action.details), warnings: result.action.warnings },
-        schedule: result.schedule.label, open: result.schedule.open, note: result.note, provider: result.provider_called, elapsed: result.elapsed_ms } }]);
+        schedule: result.schedule.label, open: result.schedule.open, note: result.note, provider: result.provider_called, elapsed: result.elapsed_ms,
+        agenda: availabilityLabel(result.availability) } }]);
     } catch (failure) {
       setError(failure instanceof ClientError && failure.code === 'TOO_MANY_ATTEMPTS' ? 'Limite de testes atingido: até 3 por minuto e 10 por dia para cada administrador. Tente mais tarde.' : errorText(failure));
       setTurns(list => list.slice(0, -1)); setDraft(text);
@@ -302,6 +327,7 @@ function Simulator({ studio, edit, problems, turns, setTurns }: { studio: AgentS
           <div className="sim-meta">{turn.meta.note && <span className="studio-tag pending">{turn.meta.note}</span>}
             {turn.meta.model && <span className="studio-tag model">{turn.meta.model}</span>}
             <span className={'studio-tag ' + (turn.meta.open ? '' : 'pending')}>{turn.meta.schedule}</span>
+            {turn.meta.agenda && <span className={'studio-tag ' + (turn.meta.agenda.ok ? '' : 'pending')}><CalendarClock size={12} aria-hidden="true" /> {turn.meta.agenda.text}</span>}
             {turn.meta.skills.map(skill => <span key={skill} className="studio-tag skill"><Sparkles size={12} aria-hidden="true" /> {skill}</span>)}
             {turn.meta.provider && turn.meta.elapsed !== undefined && <span className="studio-tag">{(turn.meta.elapsed / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} s</span>}</div>
           {turn.meta.action && <div className="sim-action"><strong>Proposta: {turn.meta.action.title}</strong><span className="muted"> · não executada</span>

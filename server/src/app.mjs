@@ -11,6 +11,8 @@ import { createAiRehearsals } from './ai-rehearsals.mjs';
 import { createAgentSettings } from './agent-settings.mjs';
 import { createAgentStudio } from './agent-studio.mjs';
 import { createVetsoftReadOnly } from './vetsoft-read-only.mjs';
+import { createVetsoftAgenda } from './vetsoft-agenda.mjs';
+import { createAttemptLimiter } from './attempt-limiter.mjs';
 import { createZernioWebhook } from './zernio-webhook.mjs';
 import { createChannelFiles } from './channel-files.mjs';
 import { createWhatsAppPilot } from './whatsapp-pilot.mjs';
@@ -79,7 +81,10 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
   const aiTests = createAiTests(db, auth, config, aiFetch, log);
   const aiRehearsals = createAiRehearsals(db, auth, config, aiFetch, log);
   const agentSettings = createAgentSettings(db, auth);
-  const agentStudio = createAgentStudio(db, auth, config, aiFetch, log);
+  // Agenda do VetSoft só leitura, para a Nina ver os horários livres. Login limitado bem abaixo do bloqueio do VetSoft.
+  const agendaLogins = createAttemptLimiter(db, { prefix: 'vetsoft-agenda-login:', windowSeconds: 900, globalLimit: 2, identityLimit: 2 });
+  const vetsoftAgenda = createVetsoftAgenda(config.vetsoftReadOnly, vetsoftFetch, log, { loginLimit: () => agendaLogins('agenda') });
+  const agentStudio = createAgentStudio(db, auth, config, aiFetch, log, vetsoftAgenda);
   const vetsoftReadOnly = createVetsoftReadOnly(db, auth, config, vetsoftFetch, log);
   const whatsappPilot = createWhatsAppPilot(db, auth, config, whatsappFetch, log);
   const staffInbox = createStaffInbox(db, auth, config, whatsappFetch, log, mediaStore);
@@ -219,6 +224,7 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
       if (path === '/v1/agent/studio/restore' && request.method === 'POST') return respond(await agentStudio.restore(request, await jsonBody(request)));
       const agentVersion = path.match(/^\/v1\/agent\/studio\/versions\/([^/]+)$/);
       if (agentVersion && request.method === 'GET') return respond(await agentStudio.version(request, agentVersion[1]));
+      if (path === '/v1/agent/availability' && request.method === 'POST') return respond(await agentStudio.previewAvailability(request, await configBody()));
       if (path === '/v1/agent/automation' && request.method === 'POST') return respond(await agentStudio.automation(request, await jsonBody(request)));
       if (path === '/v1/agent/simulate' && request.method === 'POST') return respond(await agentStudio.simulate(request, await configBody()));
       if ((path === '/v1/integrations/vetsoft' && request.method === 'GET') ||

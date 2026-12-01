@@ -38,11 +38,15 @@ export interface AgentStudio {
   published?: (AgentStudioVersion & { payload: AgentConfig }) | null;
   changed?: string[]; versions?: AgentStudioVersion[]; procedures?: { active: number; priced: number };
 }
+// Horários livres da agenda do VetSoft que a Nina recebe (só leitura).
+export interface AgentAvailability { source: 'vetsoft'; status: 'ok' | 'off' | 'unavailable'; slot: number; lookahead: number;
+  days: { date: string; ranges: { start: string; end: string }[] }[]; checked_at?: string; message?: string }
 export interface AgentSimulation {
   simulated: true; outbound_messages: 0; clinical_writes: 0; provider_called: boolean; reply: string | null; parts: string[];
   note?: string; provider?: AgentProvider; model?: string; model_label?: string; elapsed_ms?: number; schedule: { open: boolean; label: string; special: string | null; date: string; time: string };
   skills_used: { id: string; title: string }[];
   action: { name: string; title: string; details: Record<string, string | boolean>; warnings: string[] } | null;
+  availability?: AgentAvailability | null;
 }
 export interface AgentSettingsResponse { configured: boolean; settings: AgentSettings | null;
   imported_at: string | null; payload_sha256: string | null; automatic_replies_enabled: false; appointment_actions_enabled: false }
@@ -215,6 +219,11 @@ export function createNativeClient(base: string, fetcher: typeof fetch = fetch) 
       const data = await request<AgentStudio>('/v1/agent/studio', { signal, protected: true });
       if (!data || typeof data.available !== 'boolean' || data.automatic_replies_enabled !== false || data.appointment_actions_enabled !== false ||
         (data.available && (typeof data.draft?.revision !== 'number' || typeof data.draft.payload !== 'object' || !Array.isArray(data.versions)))) throw new ClientError(502, 'INVALID_RESPONSE');
+      return data;
+    },
+    agentAvailability: async (payload: AgentConfig, signal?: AbortSignal) => {
+      const data = await request<AgentAvailability>('/v1/agent/availability', { body: { payload }, signal, protected: true });
+      if (!data || !['ok', 'off', 'unavailable'].includes(data.status) || !Array.isArray(data.days)) throw new ClientError(502, 'INVALID_RESPONSE');
       return data;
     },
     setNinaAutomation: async (enabled: boolean, signal?: AbortSignal) => {

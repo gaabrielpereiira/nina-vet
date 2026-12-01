@@ -1,5 +1,5 @@
 // Regras da área Agente & IA sem React, para serem testadas isoladamente.
-import type { AgentConfig, AgentSkill, ConfigProblem } from './api-client';
+import type { AgentAvailability, AgentConfig, AgentSkill, ConfigProblem } from './api-client';
 
 export const studioTabs = [
   { id: 'visao', label: 'Visão geral' }, { id: 'prompt', label: 'Prompt central' }, { id: 'skills', label: 'Skills' },
@@ -50,7 +50,7 @@ export function localInput(clock: { date: string; minutes: number }) {
   return `${clock.date}T${String(Math.floor(clock.minutes / 60)).padStart(2, '0')}:${String(clock.minutes % 60).padStart(2, '0')}`;
 }
 export type SimTurn = { from: 'tutor'; text: string } | { from: 'nina'; text: string; parts: string[]; meta: SimMeta };
-export interface SimMeta { model?: string; skills: string[]; action: { title: string; details: [string, string][]; warnings: string[] } | null; schedule: string; open: boolean; note?: string; provider: boolean; elapsed?: number }
+export interface SimMeta { model?: string; agenda?: { text: string; ok: boolean } | null; skills: string[]; action: { title: string; details: [string, string][]; warnings: string[] } | null; schedule: string; open: boolean; note?: string; provider: boolean; elapsed?: number }
 // O que vai para a IA: só o texto, até as últimas 20 mensagens, e uma resposta vazia (silêncio) não entra.
 export function simulationMessages(turns: SimTurn[]) {
   return turns.filter(turn => turn.text.trim()).slice(-20).map(turn => ({ from: turn.from, text: turn.text }));
@@ -62,3 +62,18 @@ export function actionDetails(details: Record<string, string | boolean>): [strin
 }
 export const sameConfig = (a: AgentConfig | null | undefined, b: AgentConfig | null | undefined, stable: (value: unknown) => string) =>
   Boolean(a && b) && stable(a) === stable(b);
+
+const toMinutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+// Quantos inícios de atendimento cabem nas faixas livres.
+export function freeSlots(availability: AgentAvailability) {
+  return availability.days.reduce((total, day) => total + day.ranges.reduce((sum, range) => sum + Math.floor((toMinutes(range.end) - toMinutes(range.start)) / availability.slot), 0), 0);
+}
+// O que a Nina viu da agenda, numa linha.
+export function availabilityLabel(availability: AgentAvailability | null | undefined): { text: string; ok: boolean } | null {
+  if (!availability) return null;
+  if (availability.status === 'off') return { text: 'Agenda: VetSoft desligado', ok: false };
+  if (availability.status !== 'ok') return { text: 'Agenda indisponível: ' + (availability.message ?? 'o VetSoft não respondeu.'), ok: false };
+  const slots = freeSlots(availability);
+  return slots ? { text: `Agenda do VetSoft: ${slots} ${slots === 1 ? 'horário livre' : 'horários livres'} em ${availability.days.length} ${availability.days.length === 1 ? 'dia' : 'dias'}`, ok: true }
+    : { text: `Agenda do VetSoft: nenhum horário livre em ${availability.lookahead} dias`, ok: false };
+}

@@ -150,7 +150,13 @@ export function simulatedGemini(log = () => {}) {
       const used = skills.filter(id => id.split('-').some(word => word.length > 3 && lower.includes(word.slice(0, 5))));
       const has = tool => tools.some(item => item.name === tool);
       const with_ = (tool, args) => ({ name: tool, args: { ...args, ...(skills.length ? { skills_used: used } : {}) } });
+      // Agendamento: como pedem as regras da clínica, até 2 horários livres em dias diferentes e a equipe confirma.
+      const system = provider === 'gemini' ? body.systemInstruction?.parts?.[0]?.text ?? '' : provider === 'openai' ? body.instructions ?? '' : body.system ?? '';
+      const offers = [...system.matchAll(/^- ([^,\n]+), (\d{2}\/\d{2}): (\d{2}:\d{2})–/gm)].slice(0, 2).map(match => `${match[1]} (${match[2]}) às ${match[3]}`);
       call = /urg|respira|sangr|humano|atendente|pessoa/.test(lower) ? with_('request_human_handoff', { reply: `(${name} simulado) Vou chamar alguém da equipe.`, reason: 'Pedido do tutor', urgent: /urg|respira|sangr/.test(lower) })
+        : /marcar|agendar|consulta|horário|horario/.test(lower) && system.includes('## Agenda') && has('request_human_handoff') ? with_('request_human_handoff', {
+          reply: offers.length ? `(${name} simulado) Tenho ${offers.join(' ou ')}. Qual fica melhor?\n\nUma pessoa da equipe vai confirmar o agendamento com você.`
+            : `(${name} simulado) Qual dia e período ficam melhores para você? Uma pessoa da equipe vai confirmar o agendamento.`, reason: 'Agendamento: confirmar horário com o tutor', urgent: false })
         : /marcar|agendar|consulta/.test(lower) && has('propose_appointment') ? with_('propose_appointment', { reply: `(${name} simulado) Anotei. A equipe confirma o horário.`, pet_name: 'Animal do teste', date: tomorrow(), time: '10:00', service: '' })
         : /cancel/.test(lower) && has('propose_cancellation') ? with_('propose_cancellation', { reply: `(${name} simulado) Vou passar o cancelamento para a equipe.`, current: 'Consulta informada', reason: '' })
         : with_('reply_to_tutor', { reply: `(${name} simulado) Recebi: “${last.slice(0, 80)}”.${used.length ? '\n\nUsei as skills marcadas abaixo.' : ''}` });
@@ -162,5 +168,29 @@ export function simulatedGemini(log = () => {}) {
     if (provider === 'anthropic') return json({ id: 'msg_local', type: 'message', role: 'assistant', model: body.model, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
       content: call ? [{ type: 'tool_use', id: 'toolu_local', name: call.name, input: call.args }] : [{ type: 'text', text: '(Claude simulado) Olá!' }], stop_reason: call ? 'tool_use' : 'end_turn' });
     return json({ candidates: [{ finishReason: 'STOP', content: { parts: [call ? { functionCall: call } : { text: '(IA simulada) Olá! Resposta gerada localmente.' }] } }] });
+  };
+}
+
+// VetSoft de mentira para o ambiente LOCAL: login e agenda fictícia a partir da data pedida.
+// Só leitura: qualquer escrita é recusada. Nenhuma chamada sai da máquina.
+export function simulatedVetsoft(log = () => {}) {
+  const day = (date, offset) => new Date(Date.parse(date + 'T12:00:00Z') + offset * 86400000).toISOString().slice(0, 10);
+  return async (url, init) => {
+    const target = new URL(String(url));
+    if (target.host !== 'api.vetsoft.com.br') throw new Error('Rede externa bloqueada no ambiente local.');
+    log({ event: 'vetsoft_simulado', method: init.method, path: target.pathname });
+    if (target.pathname === '/login' && init.method === 'POST') return Response.json({ access_token: 'dev-local-' + randomUUID(), token_type: 'bearer', expires_in: 3600 });
+    if (init.method !== 'GET') return Response.json({ message: 'Somente leitura no ambiente local.' }, { status: 405 });
+    if (target.pathname === '/service-types') return Response.json({ data: [{ cod_tipo_atendimento: 1, nom_tipo_atendimento: 'Consulta' }, { cod_tipo_atendimento: 2, nom_tipo_atendimento: 'Vacina' }] });
+    if (target.pathname !== '/agenda') return Response.json({ message: 'Não encontrado.' }, { status: 404 });
+    const from = target.searchParams.get('dat_inicio');
+    const events = [];
+    for (let offset = 0; offset < 7; offset++) {
+      const date = day(from, offset);
+      if (offset % 2 === 0) events.push({ cod_evento: offset * 10 + 1, dat_evento: `${date} 09:00:00`, dat_termino: `${date} 10:00:00`, nom_cliente: 'Tutor fictício', nom_animal: 'Pet fictício', sit_evento: 'Agendado' });
+      if (offset % 3 === 0) events.push({ cod_evento: offset * 10 + 2, dat_evento: `${date} 14:00:00`, dat_termino: `${date} 15:30:00`, nom_cliente: 'Tutora fictícia', nom_animal: 'Gata fictícia', sit_evento: 'Confirmado' });
+      if (offset === 1) events.push({ cod_evento: 99, dat_evento: `${date} 10:30:00`, dat_termino: `${date} 11:00:00`, sit_evento: 'Cancelado' });
+    }
+    return Response.json({ data: events, meta: { last_page: 1 } });
   };
 }

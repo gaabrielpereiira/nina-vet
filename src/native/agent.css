@@ -145,3 +145,9 @@
 .nina-switch-head .studio-switch{flex:none;margin-top:2px}
 .nina-switch-note{margin:10px 0 0 38px;font-size:.82rem}
 @media(max-width:600px){.nina-switch-head{flex-wrap:wrap}.nina-switch-head .studio-switch{margin-left:38px}.nina-switch-note{margin-left:0}}
+/* Horários livres da agenda do VetSoft (só leitura). */
+.agenda-preview{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin-top:12px}
+.agenda-preview p{margin:0}
+.agenda-days{margin:6px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:.86rem}
+.agenda-days strong{display:inline-block;min-width:170px;color:#28534e}
+@media(max-width:600px){.agenda-days strong{display:block;min-width:0}}

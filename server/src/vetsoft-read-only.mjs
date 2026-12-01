@@ -3,19 +3,19 @@ import { createAttemptLimiter } from './attempt-limiter.mjs';
 
 const unavailable = () => new ApiError(503, 'VETSOFT_UNAVAILABLE', 'A conexão com o VetSoft está temporariamente indisponível.');
 const invalid = () => new ApiError(502, 'VETSOFT_INVALID_RESPONSE', 'O VetSoft não retornou uma resposta válida.');
-async function boundedJson(response) {
-  if (Number(response.headers.get('content-length')) > 65536 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+export async function boundedJson(response, limit = 65536) {
+  if (Number(response.headers.get('content-length')) > limit || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     await response.body?.cancel(); throw invalid();
   }
   const reader = response.body?.getReader(); if (!reader) throw invalid();
   const chunks = []; let bytes = 0;
   try {
     while (true) { const { done, value } = await reader.read(); if (done) break;
-      bytes += value.byteLength; if (bytes > 65536) { await reader.cancel(); throw invalid(); } chunks.push(Buffer.from(value)); }
+      bytes += value.byteLength; if (bytes > limit) { await reader.cancel(); throw invalid(); } chunks.push(Buffer.from(value)); }
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw invalid(); }
   } finally { reader.releaseLock(); }
 }
-async function checkStatus(response, login) {
+export async function checkStatus(response, login) {
   if (response.ok) return;
   await response.body?.cancel();
   if (response.status === 429) throw new ApiError(503, 'VETSOFT_PROVIDER_LIMIT', 'O limite de consultas do VetSoft foi atingido. Aguarde antes de tentar novamente.');

@@ -5,8 +5,9 @@ import { ApiError } from './errors.mjs';
 import { createAttemptLimiter } from './attempt-limiter.mjs';
 import { validateAgentSettings } from './agent-settings.mjs';
 import { availableProviders, callAi } from './ai-providers.mjs';
-import { actionInfo, AgentConfigError, changedSections, checkAgentConfig, clinicClock, clockFromLocal, compileInstruction,
+import { actionInfo, addDays, AgentConfigError, changedSections, checkAgentConfig, clinicClock, clockFromLocal, compileInstruction,
   configFromLegacy, defaultConfig, LIMITS, minutesOf, modelLabel, scheduleStatus, splitReply, stableJson, upgradeAgentConfig, validDate } from './agent-config.mjs';
+import { freeRanges, isFree, LOOKAHEAD_DAYS, SLOT_MINUTES } from './agenda-availability.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -27,11 +28,29 @@ function validConfig(payload) {
   return config;
 }
 
-export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
+// agenda: lista os intervalos ocupados no VetSoft entre duas datas (vetsoft-agenda.mjs).
+export function createAgentStudio(db, auth, config, fetcher, log = () => {}, agenda = null) {
   const ai = config.aiTests, providers = config.aiProviders ?? {};
   // Os mesmos limites dos testes da Nina: o simulador não aumenta a cota paga.
   const minute = createAttemptLimiter(db, { prefix: 'ai-test-minute:', windowSeconds: 60, globalLimit: 3, identityLimit: 3 });
   const daily = createAttemptLimiter(db, { prefix: 'ai-test-day:', windowSeconds: 86400, globalLimit: 20, identityLimit: 10 });
+  // Conferir os horários livres na tela: a resposta do VetSoft fica guardada por 5 minutos.
+  const previews = createAttemptLimiter(db, { prefix: 'agenda-preview:', windowSeconds: 900, globalLimit: 20, identityLimit: 10 });
+
+  // Horários livres da semana para a Nina, só leitura. Falha do VetSoft não impede a conversa:
+  // a Nina recebe o aviso de que a agenda não pôde ser consultada.
+  async function availabilityFor(agent, clock, always = false) {
+    if (!always && !agent.actions.appointment.enabled && !agent.actions.reschedule.enabled) return null;
+    const base = { source: 'vetsoft', slot: SLOT_MINUTES, lookahead: LOOKAHEAD_DAYS, days: [] };
+    if (!config.vetsoftReadOnly?.enabled || !agenda) return { ...base, status: 'off', message: 'A conexão com o VetSoft não está ligada neste servidor.' };
+    try {
+      const { busy, checked_at } = await agenda(clock.date, addDays(clock.date, LOOKAHEAD_DAYS - 1));
+      const checked = clinicClock(new Date(checked_at));
+      return { ...base, status: 'ok', checked_at, checked: { date: checked.date, minutes: checked.minutes }, days: freeRanges(agent.schedule, busy, clock) };
+    } catch (error) {
+      return { ...base, status: 'unavailable', message: error instanceof ApiError ? error.message : 'A conexão com o VetSoft está temporariamente indisponível.' };
+    }
+  }
   const admin = async request => {
     const { user } = await auth.authenticate(request);
     if (!user.roles.includes('admin')) throw new ApiError(403, 'FORBIDDEN', 'Acesso restrito à administração.');
@@ -211,11 +230,12 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     }
     if (!ai?.enabled) throw simulatorOff();
     await minute(user.id); await daily(user.id);
-    const compiled = compileSimulation(agent, { clock, status, procedures: list, messages: body.messages });
+    const availability = await availabilityFor(agent, clock);
+    const compiled = compileSimulation(agent, { clock, status, procedures: list, messages: body.messages, availability });
     const started = Date.now();
     const answer = await callAi(providers, agent.ai, compiled.request, fetcher, log);
     const decision = parseSimulation(answer, compiled, clock);
-    return { ...base, ...decision, parts: splitReply(decision.reply, agent.behavior.split_messages), provider_called: true,
+    return { ...base, ...decision, availability, parts: splitReply(decision.reply, agent.behavior.split_messages), provider_called: true,
       provider: agent.ai.provider, model: agent.ai.model, model_label: modelLabel(agent.ai), elapsed_ms: Date.now() - started };
   }
 
@@ -230,13 +250,23 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     return automationState(tx);
   });
 
-  return { overview, saveDraft, publish, restore, version, simulate, automation };
+  // Os horários livres que a Nina veria agora, com o horário de atendimento em edição.
+  async function previewAvailability(request, body) {
+    const user = await admin(request);
+    if (new URL(request.url).search || !exact(body, ['payload']) || !object(body.payload)) throw invalid('Dados inválidos.');
+    const agent = validConfig(body.payload);
+    if (!config.vetsoftReadOnly?.enabled || !agenda) return availabilityFor(agent, clinicClock(), true);
+    await previews(user.id);
+    return availabilityFor(agent, clinicClock(), true);
+  }
+
+  return { overview, saveDraft, publish, restore, version, simulate, automation, previewAvailability };
 }
 
 // Ferramentas que a IA pode chamar no simulador. Todas só descrevem uma proposta.
 // Esquema estrito (todos os campos obrigatórios, nada além deles): GPT e Claude
 // conferem os argumentos; campos sem informação vêm como texto vazio.
-export function compileSimulation(agent, { clock, status, procedures, messages }) {
+export function compileSimulation(agent, { clock, status, procedures, messages, availability = null }) {
   const skills = agent.skills.filter(skill => skill.enabled).map(skill => skill.id);
   const string = description => ({ type: 'string', description });
   const shared = { reply: string('Mensagem que a Nina enviaria ao tutor'),
@@ -253,9 +283,9 @@ export function compileSimulation(agent, { clock, status, procedures, messages }
     { current: string('Consulta atual, como o tutor descreveu'), date: string('AAAA-MM-DD'), time: string('HH:MM') }));
   if (agent.actions.cancellation.enabled) functions.push(declare('propose_cancellation', 'Registrar pedido de cancelamento para a equipe.',
     { current: string('Consulta a cancelar, como o tutor descreveu'), reason: string('Motivo informado, ou vazio') }));
-  const system = compileInstruction(agent, { clock, status, procedures }) +
+  const system = compileInstruction(agent, { clock, status, procedures, availability }) +
     '\n\nResponda sempre chamando exatamente uma das ferramentas disponíveis, com a mensagem ao tutor no campo reply.';
-  return { functions, skills: agent.skills, schedule: agent.schedule,
+  return { functions, skills: agent.skills, schedule: agent.schedule, availability,
     request: { system, messages: messages.map(item => ({ role: item.from === 'tutor' ? 'user' : 'assistant', text: item.text })), tools: functions } };
 }
 
@@ -285,6 +315,7 @@ export function parseSimulation(answer, compiled, clock) {
         const rule = compiled.schedule.exceptions.find(item => item.date === args.date) ?? compiled.schedule.week[new Date(args.date + 'T12:00:00Z').getUTCDay()];
         const minutes = minutesOf(args.time);
         if (!rule.open || !rule.intervals.some(item => minutesOf(item.start) <= minutes && minutes < minutesOf(item.end))) warnings.push('O horário proposto está fora do horário de atendimento.');
+        else if (compiled.availability?.status === 'ok' && !isFree(compiled.availability, args.date, args.time)) warnings.push('O horário proposto não está livre na agenda do VetSoft.');
       }
     }
     const { reply, skills_used, ...details } = args;

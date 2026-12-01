@@ -103,7 +103,11 @@ AI_TESTS_ENABLED=true
 GEMINI_API_KEY=dev-local-$(openssl rand -hex 16)
 OPENAI_API_KEY=dev-local-$(openssl rand -hex 16)
 ANTHROPIC_API_KEY=dev-local-$(openssl rand -hex 16)
-VETSOFT_READ_ONLY_ENABLED=false
+# VetSoft SIMULADO (scripts/dev-local/simulator.mjs): agenda fictícia, nada sai da máquina.
+VETSOFT_READ_ONLY_ENABLED=true
+VETSOFT_TENANT=dev-local
+VETSOFT_EMAIL=agenda@nina-dev.test
+VETSOFT_PASSWORD_BASE64=$(openssl rand -hex 12 | base64)
 EMAIL_ENABLED=false
 WHATSAPP_PILOT_ENABLED=false
 # WhatsApp SIMULADO: identificadores e chaves sintéticos, sem conta real.
