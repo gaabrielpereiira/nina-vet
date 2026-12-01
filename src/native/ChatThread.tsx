@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertCircle, ArrowDown, ArrowLeft, Check, CheckCheck, Clock, FileText, Image, Info, Mic, Paperclip, RotateCw, Send, Smile, UserCheck, X } from 'lucide-react';
+import { AlertCircle, Archive, ArchiveRestore, ArrowDown, ArrowLeft, Bot, Check, CheckCheck, Clock, FileText, Image, Info, Mic, MoreVertical, Paperclip, RotateCw, Send, Smile, UserCheck, Users, X } from 'lucide-react';
 import { client } from './client';
 import type { Message } from './api-client';
-import { appendOlder, avatarTone, buildTimeline, composerState, displayName, firstUnreadId, mergeThread, richText, timeLabel, viewerItems, type LoadedThread, type OutboxItem } from './chat-logic';
+import { afterAttendance, appendOlder, attendanceActions, attendanceLabel, avatarTone, buildTimeline, composerState, displayName, firstUnreadId, mergeThread, richText, timeLabel, viewerItems,
+  type AttendanceAction, type LoadedThread, type OutboxItem } from './chat-logic';
 import { inboxChanged } from './ChatSession';
 import { stopAudio } from './ChatAudio';
 import { ChatAttachment, LocalMedia, MediaPreview, PreparingBar, VoiceBar, type Preparation } from './ChatMedia';
@@ -172,6 +173,44 @@ function Composer({ name, drafts, id, hint, busy, send, media, addFiles, sendVoi
   </form>;
 }
 
+const menuItems: Record<AttendanceAction, { label: string; icon: ReactNode }> = {
+  human: { label: 'Assumir a conversa', icon: <UserCheck size={18} aria-hidden="true" /> },
+  queue: { label: 'Devolver à fila da equipe', icon: <Users size={18} aria-hidden="true" /> },
+  nina: { label: 'Devolver para a Nina', icon: <Bot size={18} aria-hidden="true" /> },
+  archive: { label: 'Arquivar conversa', icon: <Archive size={18} aria-hidden="true" /> },
+  unarchive: { label: 'Desarquivar', icon: <ArchiveRestore size={18} aria-hidden="true" /> },
+};
+// Atendimento e arquivo da conversa, num menu do topo.
+function AttendanceMenu({ actions, ninaOn, busy, pick }: { actions: AttendanceAction[]; ninaOn: boolean | null; busy: boolean; pick: (action: AttendanceAction) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    box.current?.querySelector<HTMLButtonElement>('[role=menuitem]')?.focus();
+    const outside = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open]);
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
+    const items = [...(box.current?.querySelectorAll<HTMLButtonElement>('[role=menuitem]') ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'Escape') { event.preventDefault(); setOpen(false); toggle.current?.focus(); }
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
+    else if (event.key === 'Tab') setOpen(false);
+  };
+  if (!actions.length) return null;
+  return <div className="chat-menu" ref={box} onKeyDown={keys}>
+    <button ref={toggle} type="button" className="chat-icon" aria-haspopup="menu" aria-expanded={open} aria-label="Atendimento e arquivo" title="Atendimento e arquivo"
+      disabled={busy} onClick={() => setOpen(value => !value)}><MoreVertical size={21} aria-hidden="true" /></button>
+    {open && <div className="chat-menu-list" role="menu" aria-label="Atendimento e arquivo">{actions.map(action =>
+      <button key={action} type="button" role="menuitem" onClick={() => { setOpen(false); toggle.current?.focus(); pick(action); }}>
+        {menuItems[action].icon}<span>{menuItems[action].label}
+          {action === 'nina' && !ninaOn && <small>A Nina está desligada: a conversa fica sem resposta até alguém assumir.</small>}</span></button>)}</div>}
+  </div>;
+}
+
 export function ChatThread({ id, writable, media, unread, drafts, outbox, send, retry, discard, confirm, panelOpen, togglePanel }: {
   id: string; writable: boolean; media: boolean; unread: number; drafts: MutableRefObject<Map<string, string>>; outbox: OutboxItem[];
   send: (text: string, media?: PreparedMedia) => void; retry: (operationId: string) => void; discard: (operationId: string) => void;
@@ -182,6 +221,10 @@ export function ChatThread({ id, writable, media, unread, drafts, outbox, send, 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'owner' | 'history' | null>(null);
+  // Com a migração 0013: assumir, devolver e arquivar, e se a Nina está ligada.
+  const [access, setAccess] = useState<{ attendance: boolean; ninaOn: boolean | null }>({ attendance: false, ninaOn: null });
+  const archived = useRef(false);
+  archived.current = Boolean(thread?.conversation.archived_at);
   const [away, setAway] = useState(false);
   const [pending, setPending] = useState<PreparedMedia[]>([]);
   const [preparing, setPreparing] = useState<Preparation | null>(null);
@@ -207,6 +250,7 @@ export function ChatThread({ id, writable, media, unread, drafts, outbox, send, 
       if (signal.aborted) return;
       if (!opened.current) { opened.current = true; setUnreadId(firstUnreadId(page.data, unreadAtOpen.current)); }
       setThread(previous => mergeThread(previous, page));
+      setAccess({ attendance: page.attendance === true, ninaOn: page.nina_on ?? null });
       setLoadError(null); setNow(Date.now());
     } catch (error) { if (!signal.aborted) setLoadError(errorText(error)); }
   }, [id]);
@@ -217,7 +261,8 @@ export function ChatThread({ id, writable, media, unread, drafts, outbox, send, 
   useEffect(() => { if (messages.length) confirm(messages); }, [messages, confirm]);
 
   const markRead = useCallback((message: Message | undefined) => {
-    if (!message || reading.current === message.id || document.visibilityState === 'hidden') return;
+    // Conversa arquivada é só leitura: a posição de leitura não muda.
+    if (!message || archived.current || reading.current === message.id || document.visibilityState === 'hidden') return;
     reading.current = message.id;
     client.readInbox(id, message.id, new AbortController().signal).then(inboxChanged)
       .catch(() => { if (reading.current === message.id) reading.current = undefined; });
@@ -266,6 +311,13 @@ export function ChatThread({ id, writable, media, unread, drafts, outbox, send, 
     if (signal.aborted) return;
     setThread(previous => previous && { ...previous, conversation: { ...previous.conversation,
       assigned_to_me: action === 'assume', assignee: action === 'assume' ? previous.conversation.assignee ?? 'Você' : null } });
+    setRevision(n => n + 1); inboxChanged();
+  });
+  const manage = (action: AttendanceAction) => run('owner', async signal => {
+    if (action === 'archive' || action === 'unarchive') await client.archiveInbox(id, action === 'archive', signal);
+    else await client.attendInbox(id, action, signal);
+    if (signal.aborted) return;
+    setThread(previous => previous && { ...previous, conversation: afterAttendance(previous.conversation, action) });
     setRevision(n => n + 1); inboxChanged();
   });
   const timeline = useMemo(() => buildTimeline(messages, unreadId), [messages, unreadId]);
@@ -318,7 +370,10 @@ export function ChatThread({ id, writable, media, unread, drafts, outbox, send, 
   </section>;
   const contact = thread.conversation;
   const state = composerState(contact, writable, now);
-  const closedHint = state === 'readonly' ? 'Modo de consulta. O envio pela Nina ainda não está liberado.' : state === 'blocked' ? 'Este contato está bloqueado.' :
+  const label = attendanceLabel(contact, access.ninaOn);
+  const actions = access.attendance ? attendanceActions(contact) : [];
+  const closedHint = state === 'archived' ? `Conversa arquivada${contact.archived_by ? ' por ' + contact.archived_by : ''}${contact.archived_at ? ' em ' + dateLabel(contact.archived_at, true) : ''}. Desarquive para responder.` :
+    state === 'readonly' ? 'Modo de consulta. O envio pela Nina ainda não está liberado.' : state === 'blocked' ? 'Este contato está bloqueado.' :
     state === 'other' ? `${contact.assignee} está atendendo esta conversa.` :
       state === 'closed' ? 'A janela de 24 horas do WhatsApp encerrou. Dá para responder quando o tutor mandar uma nova mensagem.' : null;
   const dispatch = async (...items: [text: string, media?: PreparedMedia][]) => {
@@ -346,9 +401,14 @@ export function ChatThread({ id, writable, media, unread, drafts, outbox, send, 
       <Link className="chat-icon chat-back" to="/conversas" aria-label="Voltar às conversas"><ArrowLeft size={21} aria-hidden="true" /></Link>
       <button type="button" className="chat-person" onClick={togglePanel} aria-expanded={panelOpen}>
         <Avatar name={contact.name} /><span><strong>{displayName(contact.name)}</strong>
-          <small>{contact.assigned_to_me ? 'Com você' : contact.assignee ? 'Com ' + contact.assignee : 'Sem responsável'}</small></span></button>
-      {state === 'assume' && <button className="button primary" disabled={busy !== null} onClick={() => void assign('assume')}><UserCheck size={16} aria-hidden="true" /> Assumir</button>}
-      {writable && contact.assigned_to_me && <button className="button secondary" disabled={busy !== null} onClick={() => void assign('release')}>Devolver à fila</button>}
+          <small className={'chat-attendance ' + label.tone}>{label.text}</small></span></button>
+      {access.attendance ? <>
+        {actions.includes('human') && <button className="button primary" disabled={busy !== null} onClick={() => void manage('human')}><UserCheck size={16} aria-hidden="true" /> Assumir</button>}
+        <AttendanceMenu actions={actions.filter(action => action !== 'human')} ninaOn={access.ninaOn} busy={busy !== null} pick={action => void manage(action)} />
+      </> : <>
+        {state === 'assume' && <button className="button primary" disabled={busy !== null} onClick={() => void assign('assume')}><UserCheck size={16} aria-hidden="true" /> Assumir</button>}
+        {writable && contact.assigned_to_me && <button className="button secondary" disabled={busy !== null} onClick={() => void assign('release')}>Devolver à fila</button>}
+      </>}
       <button type="button" className="chat-icon" onClick={togglePanel} aria-label="Dados do tutor" aria-pressed={panelOpen}><Info size={21} aria-hidden="true" /></button>
     </header>
     <div className="chat-scroll" ref={scroller} onScroll={event => {
@@ -370,7 +430,9 @@ export function ChatThread({ id, writable, media, unread, drafts, outbox, send, 
     <footer className="chat-foot">
       {actionError && <ErrorNotice message={actionError} />}
       {preparing && !pending.length && <PreparingBar state={preparing} cancel={cancelPreparing} />}
-      {closedHint ? <p className="chat-closed">{closedHint}</p> :
+      {state === 'archived' ? <div className="chat-closed archived"><p>{closedHint}</p>
+        {access.attendance && <button type="button" className="button secondary" disabled={busy !== null} onClick={() => void manage('unarchive')}><ArchiveRestore size={16} aria-hidden="true" /> Desarquivar</button>}</div> :
+        closedHint ? <p className="chat-closed">{closedHint}</p> :
         <Composer key={id} id={id} name={displayName(contact.name)} drafts={drafts} busy={busy === 'owner'} send={text => dispatch([text])}
           media={canAttach} addFiles={files => void addFiles(files)} sendVoice={sendVoice} fail={setActionError}
           hint={state === 'assume' ? 'Ao enviar, esta conversa passa a ficar com você.' : null} />}

@@ -147,7 +147,7 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
           if (!config.staffInbox?.enabled) optionalVersions.push('0009_staff_inbox.sql');
           // A missing chat migration or grant only disables the chat (see staff-inbox).
           // The container health check uses this route: login and clinic stay up.
-          optionalVersions.push('0010_chat.sql','0011_chat_media.sql','0012_agent_studio.sql');
+          optionalVersions.push('0010_chat.sql','0011_chat_media.sql','0012_agent_studio.sql','0013_attendance.sql');
           if (await checkSchema(db, migrations, optionalVersions)) {
             if(config.media?.enabled){
               await mediaReady();
@@ -219,10 +219,11 @@ export function createApp({ db, config, migrations, log = () => {}, aiFetch = fe
       if (path === '/v1/agent/studio/restore' && request.method === 'POST') return respond(await agentStudio.restore(request, await jsonBody(request)));
       const agentVersion = path.match(/^\/v1\/agent\/studio\/versions\/([^/]+)$/);
       if (agentVersion && request.method === 'GET') return respond(await agentStudio.version(request, agentVersion[1]));
+      if (path === '/v1/agent/automation' && request.method === 'POST') return respond(await agentStudio.automation(request, await jsonBody(request)));
       if (path === '/v1/agent/simulate' && request.method === 'POST') return respond(await agentStudio.simulate(request, await configBody()));
       if ((path === '/v1/integrations/vetsoft' && request.method === 'GET') ||
           (path === '/v1/integrations/vetsoft/check' && request.method === 'POST')) return respond(await vetsoftReadOnly(request, () => jsonBody(request)));
-      const inboxPath = path.match(/^\/v1\/inbox\/conversations(?:\/([^/]+)(?:\/(assume|release|reply|read|media))?)?$/);
+      const inboxPath = path.match(/^\/v1\/inbox\/conversations(?:\/([^/]+)(?:\/(assume|release|reply|read|media|attendance|archive))?)?$/);
       if (inboxPath) return respond(await staffInbox(request, inboxPath[1], inboxPath[2], () => jsonBody(request), () => formBody(request)));
       if (request.method === 'GET' && path === '/v1/inbox/unread') return respond(await staffInbox(request, null, 'unread'));
       const pilotContact = path.match(/^\/v1\/clinic\/contacts\/([^/]+)\/whatsapp-pilot$/);

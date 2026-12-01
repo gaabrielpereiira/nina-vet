@@ -11,6 +11,10 @@ const readFunctions = ['staff_chat_list(text,text,text,text,integer)','staff_cha
 const writeFunctions = ['staff_inbox_assign(text,text,uuid,boolean)','staff_inbox_reserve(text,text,uuid,uuid,text)',
   'staff_chat_finish(text,text,uuid,uuid,text,text,text)'];
 const mediaFunctions = ['staff_chat_finish_media(text,text,uuid,uuid,text,text,text,jsonb,jsonb)'];
+// Atendimento (0013): quem atende, arquivo e se a Nina está ligada. Não envia nada,
+// por isso não depende da liberação do envio.
+const attendanceFunctions = ['staff_chat_list2(text,text,text,text,integer)','staff_chat_thread2(text,text,uuid,timestamptz,uuid,boolean)',
+  'staff_chat_attend(text,text,uuid,text)','staff_chat_archive(text,text,uuid,boolean)','staff_nina_on()'];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/;
 const invalid = () => new ApiError(400, 'INBOX_INVALID', 'Confira a conversa e os dados informados.');
@@ -20,11 +24,13 @@ const failures = {
   conflict: [409, 'INBOX_OWNERSHIP', 'A conversa mudou de responsável. Atualize e confira antes de responder.'],
   blocked: [409, 'INBOX_BLOCKED', 'Este contato está bloqueado.'],
   window: [409, 'INBOX_WINDOW', 'A janela para responder pelo WhatsApp encerrou.'],
+  archived: [409, 'INBOX_ARCHIVED', 'Esta conversa está arquivada. Desarquive antes de mudar o atendimento.'],
   busy: [409, 'INBOX_BUSY', 'Aguarde alguns segundos antes de enviar outra mensagem.'],
 };
 const disabled = [409,'INBOX_DISABLED','O envio pela caixa de entrada ainda não está liberado.'];
-function assertOutcome(status) {
-  const error = Object.hasOwn(failures, status) ? failures[status] : null;
+const handled = [409,'INBOX_OWNERSHIP','Esta conversa está com outra pessoa da equipe. Atualize e confira.'];
+function assertOutcome(status, conflict = failures.conflict) {
+  const error = status === 'conflict' ? conflict : Object.hasOwn(failures, status) ? failures[status] : null;
   if (error) throw new ApiError(...error);
 }
 function validateQuery(url, allowed) {
@@ -37,18 +43,20 @@ export function createStaffInbox(db, auth, config, fetcher = fetch, log = () => 
   const scope = config.zernio;
   // The API may be published before migration 0010 and before the write grants.
   // Until each is in place the chat answers as disabled or read-only.
-  let granted = { readable:false, writable:false, media:false };
+  let granted = { readable:false, writable:false, media:false, attendance:false };
   let uploads = 0;
   async function availability() {
     const { enabled=false, writable=false } = config.staffInbox ?? {};
-    if (!enabled) return { enabled:false, writable:false, media:false };
+    if (!enabled) return { enabled:false, writable:false, media:false, attendance:false };
     const stores = config.media?.enabled === true && mediaStore !== null;
-    if (!granted.readable || (writable && (!granted.writable || (stores && !granted.media)))) {
+    // Enquanto a 0013 não chega, confere de novo a cada pedido (consulta leve).
+    if (!granted.readable || !granted.attendance || (writable && (!granted.writable || (stores && !granted.media)))) {
       const can = names => names.map(name => `coalesce(has_function_privilege(current_user,to_regprocedure('nina_channels.${name}'),'EXECUTE'),false)`).join(' AND ');
-      [granted] = await db.query(`SELECT ${can(readFunctions)} AS readable, ${can(writeFunctions)} AS writable, ${can(mediaFunctions)} AS media`);
+      [granted] = await db.query(`SELECT ${can(readFunctions)} AS readable, ${can(writeFunctions)} AS writable, ${can(mediaFunctions)} AS media,
+        ${can(attendanceFunctions)} AS attendance`);
     }
     const sends = writable && granted.readable && granted.writable;
-    return { enabled:granted.readable, writable:sends, media:sends && stores && granted.media };
+    return { enabled:granted.readable, writable:sends, media:sends && stores && granted.media, attendance:granted.readable && granted.attendance };
   }
   return async (request, id, action, parseBody, parseForm) => {
     const { user } = await auth.authenticate(request);
@@ -64,7 +72,7 @@ export function createStaffInbox(db, auth, config, fetcher = fetch, log = () => 
       catch (error) {
         // Grants revoked while running: refuse now and check them again next time.
         if (error.code !== '42501') throw error;
-        granted = { readable:false, writable:false, media:false };
+        granted = { readable:false, writable:false, media:false, attendance:false };
         throw new ApiError(...disabled);
       }
     };
@@ -76,33 +84,40 @@ export function createStaffInbox(db, auth, config, fetcher = fetch, log = () => 
     }
     if (request.method === 'GET' && !id) {
       validateQuery(url, ['filter','q','offset']);
-      if (!inbox?.enabled) return { enabled:false, writable:false, media:false, data:[], next_offset:null };
+      if (!inbox?.enabled) return { enabled:false, writable:false, media:false, attendance:false, nina_on:null, data:[], next_offset:null };
       const filter = url.searchParams.get('filter') ?? 'all';
       const query = (url.searchParams.get('q') ?? '').trim();
       const offset = url.searchParams.get('offset') ?? '0';
-      if (!['all','unread','mine','unassigned'].includes(filter) || query.length>100 || /[\x00-\x1f]/.test(query) ||
+      const filters = inbox.attendance ? ['all','unread','mine','unassigned','nina','archived'] : ['all','unread','mine','unassigned'];
+      if (!filters.includes(filter) || query.length>100 || /[\x00-\x1f]/.test(query) ||
           !/^\d{1,6}$/.test(offset) || Number(offset)>100000) throw invalid();
-      const rows = await withActor(tx => tx.query('SELECT * FROM nina_channels.staff_chat_list($1,$2,$3,$4,$5)',
-        [scope.accountId,scope.profileId,filter,query,Number(offset)]));
-      return { enabled:true, writable:inbox.writable, media:inbox.media, data:rows.slice(0,30), next_offset:rows.length>30?Number(offset)+30:null };
+      const [rows, nina] = await withActor(async tx => [
+        await tx.query(`SELECT * FROM nina_channels.${inbox.attendance ? 'staff_chat_list2' : 'staff_chat_list'}($1,$2,$3,$4,$5)`,
+          [scope.accountId,scope.profileId,filter,query,Number(offset)]),
+        inbox.attendance ? (await tx.query('SELECT nina_channels.staff_nina_on() AS on'))[0].on : null]);
+      return { enabled:true, writable:inbox.writable, media:inbox.media, attendance:inbox.attendance, nina_on:nina,
+        data:rows.slice(0,30), next_offset:rows.length>30?Number(offset)+30:null };
     }
     if (!uuid.test(id ?? '')) throw invalid();
     // A read position belongs only to the signed-in person; it is not a channel write.
-    if (!inbox?.enabled || (request.method === 'POST' && action !== 'read' && !inbox.writable)) {
-      throw new ApiError(...disabled);
+    const managing = ['attendance','archive'].includes(action);
+    if (!inbox?.enabled || (request.method === 'POST' && action !== 'read' && !(managing ? inbox.attendance : inbox.writable))) {
+      throw new ApiError(...(managing ? [409,'INBOX_ATTENDANCE_DISABLED','Assumir, devolver e arquivar ainda não estão liberados.'] : disabled));
     }
     if (request.method === 'GET' && !action) {
       validateQuery(url, ['before_at','before_id']);
       const at = url.searchParams.get('before_at'), beforeId = url.searchParams.get('before_id');
       if ((at === null) !== (beforeId === null) || (at !== null && (!timestamp.test(at) || !Number.isFinite(Date.parse(at)) || !uuid.test(beforeId)))) throw invalid();
-      const [row] = await withActor(tx => tx.query('SELECT nina_channels.staff_chat_thread($1,$2,$3,$4,$5,$6) AS data',
-        [scope.accountId,scope.profileId,id,at,beforeId,config.media?.enabled===true]));
+      const [row, nina] = await withActor(async tx => [
+        (await tx.query(`SELECT nina_channels.${inbox.attendance ? 'staff_chat_thread2' : 'staff_chat_thread'}($1,$2,$3,$4,$5,$6) AS data`,
+          [scope.accountId,scope.profileId,id,at,beforeId,config.media?.enabled===true]))[0],
+        inbox.attendance ? (await tx.query('SELECT nina_channels.staff_nina_on() AS on'))[0].on : null]);
       if (!row.data) throw new ApiError(...failures.missing);
       const { messages, ...conversation } = row.data;
       const page = messages.slice(0,40);
-      return { conversation, data:page, next:messages.length>40?{ at:page[39].sent_at,id:page[39].id }:null };
+      return { conversation, attendance:inbox.attendance, nina_on:nina, data:page, next:messages.length>40?{ at:page[39].sent_at,id:page[39].id }:null };
     }
-    if (request.method !== 'POST' || !['assume','release','reply','read','media'].includes(action)) throw new ApiError(...failures.missing);
+    if (request.method !== 'POST' || !['assume','release','reply','read','media','attendance','archive'].includes(action)) throw new ApiError(...failures.missing);
     validateQuery(url, []);
     if (action === 'media') return sendMedia();
     const body = await parseBody();
@@ -112,6 +127,22 @@ export function createStaffInbox(db, auth, config, fetcher = fetch, log = () => 
       const [row] = await withActor(tx => tx.query('SELECT nina_channels.staff_chat_read($1,$2,$3,$4) AS status',
         [scope.accountId,scope.profileId,id,body.message_id]));
       assertOutcome(row.status);
+      return { status:'ok' };
+    }
+    if (action === 'attendance') {
+      if (Object.keys(body).length!==1 || !['human','queue','nina'].includes(body.mode)) throw invalid();
+      const [row] = await withActor(tx => tx.query('SELECT nina_channels.staff_chat_attend($1,$2,$3,$4) AS status',
+        [scope.accountId,scope.profileId,id,body.mode]));
+      assertOutcome(row.status, handled);
+      if (row.status !== 'ok') throw new Error('Unexpected attendance result');
+      return { status:'ok' };
+    }
+    if (action === 'archive') {
+      if (Object.keys(body).length!==1 || typeof body.archived!=='boolean') throw invalid();
+      const [row] = await withActor(tx => tx.query('SELECT nina_channels.staff_chat_archive($1,$2,$3,$4) AS status',
+        [scope.accountId,scope.profileId,id,body.archived]));
+      assertOutcome(row.status, handled);
+      if (row.status !== 'ok') throw new Error('Unexpected archive result');
       return { status:'ok' };
     }
     if (action !== 'reply') {

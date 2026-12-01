@@ -1,5 +1,5 @@
 // Regras do chat sem React nem rede, para serem testadas isoladamente.
-import type { InboxCursor, InboxSendStatus, InboxThread, MediaAttachment, Message } from './api-client';
+import type { InboxConversation, InboxCursor, InboxSendStatus, InboxThread, MediaAttachment, Message } from './api-client';
 import type { PreparedMedia } from './media-prepare';
 
 export interface LoadedThread { conversation: InboxThread['conversation']; messages: Message[]; next: InboxCursor | null }
@@ -97,8 +97,9 @@ export function zoomView(view: View, factor: number, point: { x: number; y: numb
   return clampView({ scale, x: point.x - (point.x - view.x) * change, y: point.y - (point.y - view.y) * change }, stage, content);
 }
 
-export type ComposerState = 'ready' | 'assume' | 'other' | 'blocked' | 'closed' | 'readonly';
+export type ComposerState = 'ready' | 'assume' | 'other' | 'blocked' | 'closed' | 'readonly' | 'archived';
 export function composerState(conversation: InboxThread['conversation'], writable: boolean, now = Date.now()): ComposerState {
+  if (conversation.archived_at) return 'archived';
   if (!writable) return 'readonly';
   if (conversation.blocked) return 'blocked';
   if (conversation.assignee && !conversation.assigned_to_me) return 'other';
@@ -232,4 +233,34 @@ export function createOutbox({ reply, released, wait, changed, accepted, newId }
       if (left.length !== items(conversation).length) store(conversation, left);
     },
   };
+}
+
+// Quem atende a conversa (migração 0013), como aparece na lista e no topo da conversa.
+type Attendee = Pick<InboxConversation, 'assigned_to_me' | 'assignee' | 'mode' | 'archived_at'>;
+export type AttendanceTone = 'mine' | 'other' | 'free' | 'nina' | 'off' | 'archived';
+export function attendanceLabel(item: Attendee, ninaOn: boolean | null | undefined): { text: string; tone: AttendanceTone } {
+  if (item.archived_at) return { text: 'Arquivada', tone: 'archived' };
+  if (item.assigned_to_me) return { text: 'Com você', tone: 'mine' };
+  if (item.assignee) return { text: 'Com ' + item.assignee, tone: 'other' };
+  if (item.mode === 'nina') return ninaOn ? { text: 'Com a Nina', tone: 'nina' } : { text: 'Com a Nina · desligada', tone: 'off' };
+  return { text: item.mode === 'human' ? 'Na fila da equipe' : 'Sem responsável', tone: 'free' };
+}
+export type AttendanceAction = 'human' | 'queue' | 'nina' | 'archive' | 'unarchive';
+// O que dá para fazer com a conversa. A de outra pessoa da equipe não muda de mãos.
+export function attendanceActions(item: Attendee): AttendanceAction[] {
+  if (item.archived_at) return ['unarchive'];
+  if (item.assignee && !item.assigned_to_me) return [];
+  const actions: AttendanceAction[] = [];
+  if (!item.assigned_to_me) actions.push('human');
+  if (item.mode !== 'nina') actions.push('nina');
+  if (item.assigned_to_me || item.mode === 'nina') actions.push('queue');
+  actions.push('archive');
+  return actions;
+}
+// O que muda na conversa aberta logo depois da ação, antes da próxima leitura.
+export function afterAttendance(conversation: InboxThread['conversation'], action: AttendanceAction, now = new Date()): InboxThread['conversation'] {
+  if (action === 'archive') return { ...conversation, archived_at: now.toISOString(), archived_by: 'Você' };
+  if (action === 'unarchive') return { ...conversation, archived_at: null, archived_by: null };
+  if (action === 'human') return { ...conversation, mode: 'human', assigned_to_me: true, assignee: conversation.assignee ?? 'Você' };
+  return { ...conversation, mode: action === 'nina' ? 'nina' : 'human', assigned_to_me: false, assignee: null };
 }

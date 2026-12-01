@@ -91,6 +91,7 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
         const list = await procedures(tx);
         return {
           available: true, writable: rights.writable, automatic_replies_enabled: false, appointment_actions_enabled: false,
+          automation: await automationState(tx),
           simulator: { enabled: Boolean(ai?.enabled), providers: availableProviders(providers) },
           draft: draft ? { payload: draft.payload, revision: draft.revision, based_on: draft.based_on, updated_at: draft.updated_at, updated_by: draft.updated_by } : null,
           published: versions[0] ? { ...versions[0], payload: published.payload } : null,
@@ -103,6 +104,15 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
       if (missing(error)) return { available: false, writable: false, automatic_replies_enabled: false, appointment_actions_enabled: false };
       throw error;
     }
+  }
+  // Chave geral da Nina nova (0013). Sem a tabela ou sem permissão, a tela não mostra a chave.
+  const switchable = async tx => (await tx.query(`SELECT coalesce(has_table_privilege(current_user,to_regclass('nina_agent.automation'),'SELECT')
+    AND has_column_privilege(current_user,to_regclass('nina_agent.automation'),'enabled','UPDATE'),false) AS ok`))[0].ok;
+  async function automationState(tx) {
+    if (!await switchable(tx)) return null;
+    const [row] = await tx.query(`SELECT a.enabled,a.updated_at,CASE WHEN a.updated_by IS NOT NULL THEN ${names} END AS updated_by
+      FROM nina_agent.automation a LEFT JOIN nina_auth.users u ON u.id=a.updated_by WHERE a.singleton`);
+    return row ? { enabled: row.enabled, updated_at: row.updated_at, updated_by: row.updated_by } : null;
   }
   const priceLabel = item => item.price_type === 'fixed' && item.price != null ? 'valor' : item.price_type === 'range' && item.price_min != null && item.price_max != null ? 'faixa' : 'sob consulta';
 
@@ -209,7 +219,18 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
       provider: agent.ai.provider, model: agent.ai.model, model_label: modelLabel(agent.ai), elapsed_ms: Date.now() - started };
   }
 
-  return { overview, saveDraft, publish, restore, version, simulate };
+  // Liga ou desliga a Nina nova. Só guarda a escolha: nada é enviado por aqui.
+  const automation = (request, body) => write(request, body, async (tx, user) => {
+    if (!exact(body, ['enabled']) || typeof body.enabled !== 'boolean') throw invalid('Dados inválidos.');
+    if (!await switchable(tx)) throw new ApiError(503, 'AGENT_AUTOMATION_UNAVAILABLE', 'A chave da Nina ainda não está disponível neste servidor.');
+    const [row] = await tx.query('UPDATE nina_agent.automation SET enabled=$1,updated_by=$2,updated_at=now() WHERE singleton RETURNING enabled',
+      [body.enabled, user.id]);
+    if (!row) throw new ApiError(503, 'AGENT_AUTOMATION_UNAVAILABLE', 'A chave da Nina ainda não está disponível neste servidor.');
+    log({ event: 'nina_automation_switched', enabled: row.enabled });
+    return automationState(tx);
+  });
+
+  return { overview, saveDraft, publish, restore, version, simulate, automation };
 }
 
 // Ferramentas que a IA pode chamar no simulador. Todas só descrevem uma proposta.

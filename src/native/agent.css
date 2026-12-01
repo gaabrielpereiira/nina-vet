@@ -134,3 +134,14 @@
   .studio-exception{grid-template-columns:minmax(0,1fr) 40px;row-gap:8px}.studio-exception>*:not(:last-child){grid-column:1}.studio-exception>.icon-button{grid-row:1;grid-column:2}
   .studio-bar-actions{margin-left:0;width:100%}.studio-bar-actions .button{flex:1}.studio-section-head{flex-direction:column}}
 @media(max-width:600px){.studio-card{padding:16px}.sim-bubble,.sim-action,.sim-meta{max-width:92%}.studio-sim-form{flex-direction:column;align-items:stretch}.studio-sim-controls .studio-field{min-width:0;width:100%}}
+/* Chave geral da Nina nova (0013). */
+.nina-switch{border-color:#f1dfb4;background:#fff8e8}
+.nina-switch.on{border-color:#bfe0d2;background:#f1f9f5}
+.nina-switch-head{display:flex;align-items:flex-start;gap:14px}
+.nina-switch-head>svg{flex:none;margin-top:3px;color:#9a6700}
+.nina-switch.on .nina-switch-head>svg{color:var(--primary)}
+.nina-switch-head>div{flex:1;min-width:0}
+.nina-switch-head p{margin:0}
+.nina-switch-head .studio-switch{flex:none;margin-top:2px}
+.nina-switch-note{margin:10px 0 0 38px;font-size:.82rem}
+@media(max-width:600px){.nina-switch-head{flex-wrap:wrap}.nina-switch-head .studio-switch{margin-left:38px}.nina-switch-note{margin-left:0}}

@@ -28,8 +28,11 @@ export interface AgentConfig {
   behavior: { reply_length: 'curta' | 'media' | 'longa'; split_messages: boolean; delay_min: number; delay_max: number };
 }
 export interface AgentStudioVersion { version: number; note: string; published_at: string; published_by: string; payload_sha256: string }
+export interface AgentAutomation { enabled: boolean; updated_at: string; updated_by: string | null }
 export interface AgentStudio {
   available: boolean; writable: boolean; automatic_replies_enabled: false; appointment_actions_enabled: false;
+  // Chave geral da Nina nova; ausente enquanto o servidor não tem a migração 0013.
+  automation?: AgentAutomation | null;
   simulator?: { enabled: boolean; providers: Record<AgentProvider, boolean> };
   draft?: { payload: AgentConfig; revision: number; based_on: number | null; updated_at: string; updated_by: string } | null;
   published?: (AgentStudioVersion & { payload: AgentConfig }) | null;
@@ -73,19 +76,21 @@ export type WhatsAppPilotState =
 export interface Message { id: string; conversation_id: string; type: string; from_type: string;
   content: string | null; status: string; sent_at: string; created_at: string; attachments?: MediaAttachment[];
   operation_id?: string | null; author?: string | null }
-export type InboxFilter = 'all' | 'unread' | 'mine' | 'unassigned';
+export type InboxFilter = 'all' | 'unread' | 'mine' | 'unassigned' | 'nina' | 'archived';
 export interface InboxConversation {
   id: string; contact_id: string; name: string; assignee: string | null; assigned_to_me: boolean;
+  // Com a migração 0013: quem atende e o arquivo.
+  mode?: 'nina' | 'human'; archived_at?: string | null; archived_by?: string | null;
 }
 export interface InboxPreview extends InboxConversation {
   last_message_at: string; preview: string | null; message_type: string | null;
   last_direction: 'in' | 'out' | null; last_status: string | null; unread: number;
 }
-export interface InboxPage extends Page<InboxPreview> { enabled: boolean; writable: boolean; media: boolean }
+export interface InboxPage extends Page<InboxPreview> { enabled: boolean; writable: boolean; media: boolean; attendance?: boolean; nina_on?: boolean | null }
 export interface InboxCursor { at: string; id: string }
 export interface InboxThread {
   conversation: InboxConversation & { blocked: boolean; reply_until: string | null; phone: string | null };
-  data: Message[]; next: InboxCursor | null;
+  data: Message[]; next: InboxCursor | null; attendance?: boolean; nina_on?: boolean | null;
 }
 export type InboxSendStatus = 'sending' | 'accepted' | 'rejected' | 'uncertain';
 export interface Procedure { revision: number; id: string; name: string; description: string | null; category: string | null;
@@ -212,6 +217,11 @@ export function createNativeClient(base: string, fetcher: typeof fetch = fetch) 
         (data.available && (typeof data.draft?.revision !== 'number' || typeof data.draft.payload !== 'object' || !Array.isArray(data.versions)))) throw new ClientError(502, 'INVALID_RESPONSE');
       return data;
     },
+    setNinaAutomation: async (enabled: boolean, signal?: AbortSignal) => {
+      const data = await request<AgentAutomation>('/v1/agent/automation', { body: { enabled }, signal, protected: true });
+      if (!data || typeof data.enabled !== 'boolean') throw new ClientError(502, 'INVALID_RESPONSE');
+      return data;
+    },
     saveAgentDraft: (revision: number, payload: AgentConfig, signal?: AbortSignal) =>
       request<{ revision: number; updated_at: string }>('/v1/agent/studio/draft', { body: { revision, payload }, signal, protected: true }),
     publishAgent: (revision: number, note: string, signal?: AbortSignal) =>
@@ -301,6 +311,10 @@ export function createNativeClient(base: string, fetcher: typeof fetch = fetch) 
         (cursor ? '?' + new URLSearchParams({ before_at:cursor.at, before_id:cursor.id }) : ''), { signal, protected:true }),
     assignInbox: (id: string, action: 'assume' | 'release', signal: AbortSignal) =>
       request<{ status: 'ok' }>('/v1/inbox/conversations/' + encodeURIComponent(id) + '/' + action, { body:{}, signal, protected:true }),
+    attendInbox: (id: string, mode: 'human' | 'queue' | 'nina', signal: AbortSignal) =>
+      request<{ status: 'ok' }>('/v1/inbox/conversations/' + encodeURIComponent(id) + '/attendance', { body:{ mode }, signal, protected:true }),
+    archiveInbox: (id: string, archived: boolean, signal: AbortSignal) =>
+      request<{ status: 'ok' }>('/v1/inbox/conversations/' + encodeURIComponent(id) + '/archive', { body:{ archived }, signal, protected:true }),
     replyInbox: (id: string, operation_id: string, message: string, signal: AbortSignal) =>
       request<{ status: InboxSendStatus }>('/v1/inbox/conversations/' + encodeURIComponent(id) + '/reply',
         { body:{ operation_id,message }, signal, protected:true }),

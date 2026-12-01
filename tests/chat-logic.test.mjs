@@ -167,3 +167,22 @@ test('chat media: the browser classifies by extension, explains refusals and sca
   assert.deepEqual([durationLabel(0), durationLabel(65.9), durationLabel(600)], ['0:00', '1:05', '10:00']);
   assert.deepEqual([sizeLabel(10), sizeLabel(2048), sizeLabel(5 * 1048576)], ['1 KB', '2 KB', '5 MB']);
 });
+
+test('chat logic: who attends each conversation and what the person can do with it', async () => {
+  const { afterAttendance, attendanceActions, attendanceLabel, composerState } = await import('../src/native/chat-logic.ts');
+  const base = { id: 'c', contact_id: 't', name: 'Tutor', assignee: null, assigned_to_me: false, mode: 'human', archived_at: null, archived_by: null,
+    blocked: false, reply_until: new Date(Date.now() + 3600000).toISOString(), phone: null };
+  const mine = { ...base, assigned_to_me: true, assignee: 'Ana' }, other = { ...base, assignee: 'Bia' }, nina = { ...base, mode: 'nina' };
+  const archived = { ...mine, archived_at: '2026-12-01T12:00:00Z', archived_by: 'Ana' };
+  assert.deepEqual([mine, other, base, archived].map(item => attendanceLabel(item, true).text), ['Com você', 'Com Bia', 'Na fila da equipe', 'Arquivada']);
+  assert.deepEqual([attendanceLabel(nina, true), attendanceLabel(nina, false)], [{ text: 'Com a Nina', tone: 'nina' }, { text: 'Com a Nina · desligada', tone: 'off' }]);
+  // Servidor sem a 0013: sem modo, o rótulo de antes.
+  assert.equal(attendanceLabel({ assigned_to_me: false, assignee: null }, null).text, 'Sem responsável');
+  assert.deepEqual([mine, other, base, nina, archived].map(attendanceActions),
+    [['nina', 'queue', 'archive'], [], ['human', 'nina', 'archive'], ['human', 'queue', 'archive'], ['unarchive']]);
+  assert.deepEqual([composerState(archived, true), composerState(archived, false), composerState(nina, true)], ['archived', 'archived', 'assume']);
+  const now = new Date('2026-12-01T13:00:00Z');
+  assert.deepEqual([afterAttendance(base, 'human').assigned_to_me, afterAttendance(mine, 'nina').mode, afterAttendance(mine, 'queue').assignee,
+    afterAttendance(mine, 'archive', now).archived_at, afterAttendance(archived, 'unarchive').archived_at, afterAttendance(archived, 'unarchive').assigned_to_me],
+    [true, 'nina', null, '2026-12-01T13:00:00.000Z', null, true]);
+});

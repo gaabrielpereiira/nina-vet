@@ -5,7 +5,7 @@ import { actionInfo, actionKeys, aiCatalog, changedSections, checkAgentConfig, c
   modelLabel, outsideModes, replyLengths, scheduleStatus, sectionLabels, stableJson, tones, weekdays } from '../../server/src/agent-config.mjs';
 import { useNativeAuth } from './NativeAuth';
 import { client } from './client';
-import { ClientError, type AgentActionKey, type AgentConfig, type AgentDay, type AgentProvider, type AgentSkill, type AgentStudio, type AgentStudioVersion, type ConfigProblem } from './api-client';
+import { ClientError, type AgentActionKey, type AgentAutomation, type AgentConfig, type AgentDay, type AgentProvider, type AgentSkill, type AgentStudio, type AgentStudioVersion, type ConfigProblem } from './api-client';
 import { AgentSettingsPage } from './AgentSettingsPage';
 import { VetsoftConnectionPanel } from './VetsoftConnectionPanel';
 import { actionDetails, isStudioTab, localInput, moveItem, newSkillId, problemAt, problemsUnder, simulationMessages, skillSuggestions, studioTabs, tabOf,
@@ -40,12 +40,47 @@ function Choice<T extends string>({ label, value, options, onChange }: { label: 
     {Object.entries(options).map(([key, text]) => <option key={key} value={key}>{text}</option>)}</select></div>;
 }
 
-function Overview({ studio, edit, problems, go, changed, now }: { studio: AgentStudio; edit: AgentConfig; problems: ConfigProblem[]; go: (tab: StudioTab) => void; changed: string[]; now: string }) {
+// Chave geral da Nina nova. Muda na hora, sem depender do rascunho, e pede confirmação.
+function NinaSwitch({ state, name, change }: { state: AgentAutomation; name: string; change: (enabled: boolean) => Promise<void> }) {
+  const [asking, setAsking] = useState<boolean | null>(null);
+  return <section className={'studio-card nina-switch' + (state.enabled ? ' on' : '')} aria-labelledby="nina-switch-title">
+    <div className="nina-switch-head"><Bot size={24} aria-hidden="true" />
+      <div><h2 id="nina-switch-title">{name} {state.enabled ? 'ligada' : 'desligada'}</h2>
+        <p>{state.enabled ? `${name} atende as conversas que estão com ela. As que alguém da equipe assumiu continuam com a equipe.`
+          : `${name} não atende ninguém: todas as conversas ficam com a equipe.`}</p></div>
+      <Switch checked={state.enabled} label={state.enabled ? 'Ligada' : 'Desligada'} onChange={setAsking} /></div>
+    <p className="muted nina-switch-note">A {name} nova ainda não está conectada ao WhatsApp: a chave fica guardada e passa a valer quando a conexão for liberada.
+      Hoje quem responde os clientes é a Nina antiga, que liga e desliga pelo CRM antigo.</p>
+    {state.updated_by && <p className="muted nina-switch-note">{state.enabled ? 'Ligada' : 'Desligada'} por {state.updated_by} em {dateLabel(state.updated_at, true)}.</p>}
+    {asking !== null && <SwitchDialog enabled={asking} name={name} close={() => setAsking(null)} confirm={async () => { await change(asking); setAsking(null); }} />}
+  </section>;
+}
+function SwitchDialog({ enabled, name, close, confirm }: { enabled: boolean; name: string; close: () => void; confirm: () => Promise<void> }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { const element = dialog.current; if (element && !element.open) element.showModal(); return () => element?.close(); }, []);
+  return <dialog ref={dialog} className="studio-dialog small" aria-labelledby="switch-title" onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+    <form onSubmit={async event => { event.preventDefault(); if (busy) return; setBusy(true); setError(null);
+      try { await confirm(); } catch (failure) { setError(errorText(failure)); setBusy(false); } }}>
+      <header><h2 id="switch-title">{enabled ? `Ligar a ${name}?` : `Desligar a ${name}?`}</h2></header>
+      <div className="studio-dialog-body">
+        <p>{enabled ? `${name} vai responder sozinha as conversas que estiverem com ela. As conversas que alguém da equipe assumiu continuam com a equipe.`
+          : `${name} para de responder e todas as conversas ficam com a equipe, até ela ser ligada de novo.`}</p>
+        <p className="muted">Por enquanto nada muda para os clientes: a {name} nova ainda não está conectada ao WhatsApp.</p>
+        {error && <ErrorNotice message={error} />}</div>
+      <footer><button type="button" className="button secondary" disabled={busy} onClick={close}>Cancelar</button>
+        <button className="button primary" disabled={busy}>{busy ? 'Salvando…' : enabled ? `Ligar a ${name}` : `Desligar a ${name}`}</button></footer></form>
+  </dialog>;
+}
+
+function Overview({ studio, edit, problems, go, changed, now, switchNina }: { studio: AgentStudio; edit: AgentConfig; problems: ConfigProblem[]; go: (tab: StudioTab) => void; changed: string[]; now: string; switchNina: (enabled: boolean) => Promise<void> }) {
   const status = scheduleStatus(edit.schedule, clinicClock(new Date(now)));
   const skills = edit.skills.filter(skill => skill.enabled).length;
   return <div className="studio-overview">
-    <section className="studio-card warn"><Bot size={22} aria-hidden="true" /><div><h2>Atendimento automático desligado</h2>
-      <p>A Nina não responde tutores sozinha: a equipe atende pela tela Conversas. Aqui você prepara, testa e publica a configuração que ela vai usar quando o atendimento automático for liberado.</p></div></section>
+    {studio.automation ? <NinaSwitch state={studio.automation} name={edit.identity.assistant_name} change={switchNina} /> :
+      <section className="studio-card warn"><Bot size={22} aria-hidden="true" /><div><h2>Atendimento automático desligado</h2>
+        <p>A Nina não responde tutores sozinha: a equipe atende pela tela Conversas. Aqui você prepara, testa e publica a configuração que ela vai usar quando o atendimento automático for liberado.</p></div></section>}
     <div className="studio-grid">
       <section className="studio-card"><h3><History size={17} aria-hidden="true" /> Versão publicada</h3>
         {studio.published ? <><p className="studio-big">Versão {studio.published.version}</p><p className="muted">{studio.published.note}<br />{dateLabel(studio.published.published_at, true)} · {studio.published.published_by}</p></> : <p className="muted">Nenhuma versão publicada ainda.</p>}
@@ -313,7 +348,7 @@ function PublishDialog({ next, changed, close, publish }: { next: number; change
       try { await publish(note.trim()); } catch (failure) { setError(errorText(failure)); setBusy(false); } }}>
       <header><h2 id="publish-title">Publicar versão {next}</h2></header>
       <div className="studio-dialog-body"><p>Muda: {changed.length ? changed.map(key => sectionLabels[key as keyof typeof sectionLabels]).join(', ') : 'primeira versão'}.</p>
-        <p className="muted">Publicar guarda esta configuração como a oficial. O atendimento automático continua desligado; ela passa a valer quando ele for liberado.</p>
+        <p className="muted">Publicar guarda esta configuração como a oficial: é ela que a Nina usa quando estiver ligada e conectada ao WhatsApp.</p>
         <Input label="O que mudou" value={note} max={LIMITS.note} onChange={setNote} />{error && <ErrorNotice message={error} />}</div>
       <footer><button type="button" className="button secondary" disabled={busy} onClick={close}>Cancelar</button>
         <button className="button primary" disabled={busy || !note.trim()}><CheckCircle2 size={16} aria-hidden="true" /> {busy ? 'Publicando…' : 'Publicar'}</button></footer></form>
@@ -418,7 +453,11 @@ export function AgentStudioPage() {
           if (next === null) return; event.preventDefault(); const target = studioTabs[(next + studioTabs.length) % studioTabs.length]; go(target.id); document.getElementById('tab-' + target.id)?.focus(); }}>
         {item.label}{count > 0 && <span className="studio-count" aria-label={`${count} pendências`}>{count}</span>}</button>; })}</div>
     <fieldset id="studio-panel" role="tabpanel" aria-labelledby={'tab-' + tab} className="studio-panel" disabled={readOnly && !['visao', 'simulador', 'versoes'].includes(tab)}>
-      {tab === 'visao' && <Overview studio={studio} edit={edit} problems={problems} go={go} changed={changed} now={now} />}
+      {tab === 'visao' && <Overview studio={studio} edit={edit} problems={problems} go={go} changed={changed} now={now} switchNina={async enabled => {
+        const automation = await client.setNinaAutomation(enabled);
+        setStudio(current => current && { ...current, automation });
+        setNotice({ kind: 'ok', text: automation.enabled ? `${edit.identity.assistant_name} ligada.` : `${edit.identity.assistant_name} desligada.` });
+      }} />}
       {tab === 'prompt' && <PromptTab edit={edit} set={set} problems={problems} now={now} procedures={studio.procedures?.active ?? 0} />}
       {tab === 'skills' && <SkillsTab edit={edit} set={set} problems={problems} procedures={studio.procedures} />}
       {tab === 'horarios' && <ScheduleTab edit={edit} set={set} problems={problems} now={now} />}
@@ -436,7 +475,7 @@ export function AgentStudioPage() {
     {viewing && <VersionDialog version={viewing} busy={saving || readOnly} close={() => setViewing(null)} restore={() => void restore(viewing.version)} />}
     {publishing && <PublishDialog next={latest + 1} changed={changed} close={() => setPublishing(false)} publish={async note => {
       const result = await client.publishAgent(studio.draft!.revision, note);
-      setPublishing(false); setNotice({ kind: 'ok', text: `Versão ${result.version} publicada. O atendimento automático continua desligado.` }); setRevision(n => n + 1);
+      setPublishing(false); setNotice({ kind: 'ok', text: `Versão ${result.version} publicada.` }); setRevision(n => n + 1);
     }} />}
   </div>;
 }

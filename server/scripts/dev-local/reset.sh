@@ -81,7 +81,7 @@ MIGRATION_DATABASE_URL="$OWNER_URL" "$NODE" server/scripts/migrate.mjs
 echo "• Aplicando permissões"
 for f in runtime-role clinic-runtime-role clinic-write-role zernio-inbox-role \
          channel-processing-role whatsapp-pilot-role staff-inbox-role \
-         staff-inbox-write-role chat-role chat-write-role chat-media-role chat-media-write-role agent-settings-role agent-studio-role; do
+         staff-inbox-write-role chat-role chat-write-role chat-media-role chat-media-write-role agent-settings-role agent-studio-role attendance-role; do
   "$PSQL" "$OWNER_URL" -v ON_ERROR_STOP=1 -q -f "server/sql/$f.sql" >/dev/null
 done
 "$PSQL" "$OWNER_URL" -v ON_ERROR_STOP=1 -q -v pw="$APP_PW" <<'SQL'

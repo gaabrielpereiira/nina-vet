@@ -6,7 +6,7 @@ import {readMigrations} from '../src/migrations.mjs';
 export async function prepareChannelActivation(accountId,profileId) {
  if(!/^[a-f0-9]{24}$/.test(accountId??'')||!/^[a-f0-9]{24}$/.test(profileId??''))throw Error('INVALID_CHANNEL_SCOPE');
  const source=await readMigrations();
- if(source.length>12||source.slice(6).some((m,i)=>m.version!==['0007_agent_settings.sql','0008_whatsapp_pilot.sql','0009_staff_inbox.sql','0010_chat.sql','0011_chat_media.sql','0012_agent_studio.sql'][i]))throw Error('UNEXPECTED_MIGRATION_SOURCE');
+ if(source.length>13||source.slice(6).some((m,i)=>m.version!==['0007_agent_settings.sql','0008_whatsapp_pilot.sql','0009_staff_inbox.sql','0010_chat.sql','0011_chat_media.sql','0012_agent_studio.sql','0013_attendance.sql'][i]))throw Error('UNEXPECTED_MIGRATION_SOURCE');
  const migrations=source.slice(0,6);
  if(migrations.length!==6||migrations[5].version!=='0006_channel_processing.sql')throw Error('UNEXPECTED_MIGRATION_SOURCE');
  const roleSql=await readFile(new URL('../sql/channel-processing-role.sql',import.meta.url),'utf8');
