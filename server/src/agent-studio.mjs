@@ -18,6 +18,8 @@ const configProblem = error => { const failure = new ApiError(422, 'AGENT_CONFIG
 const unavailable = () => new ApiError(503, 'AGENT_STUDIO_UNAVAILABLE', 'A área Agente & IA ainda não está disponível neste servidor.');
 const simulatorOff = () => new ApiError(503, 'AI_UNAVAILABLE', 'O simulador está desligado: a conexão com o Gemini não está configurada.');
 const badAnswer = () => new ApiError(502, 'AI_INVALID_RESPONSE', 'A IA não devolveu uma resposta válida. Tente de novo.');
+// Parâmetros JSON vão como texto e o banco converte: o postgres.js trataria o texto
+// como uma string JSON ("...") num parâmetro jsonb.
 const missing = error => ['42P01', '42501', '42883', '3F000'].includes(error?.code);
 
 function validConfig(payload) {
@@ -57,12 +59,12 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     let basedOn = null;
     if (imported && count === 0) {
       await tx.query(`INSERT INTO nina_agent.config_versions(version,payload,payload_sha256,note,published_by)
-        VALUES(1,$1::jsonb,encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex'),'Importada do sistema anterior',nullif(current_setting('nina.user_id',true),'')::uuid)
+        VALUES(1,$1::text::jsonb,encode(sha256(convert_to($1::text::jsonb::text,'UTF8')),'hex'),'Importada do sistema anterior',nullif(current_setting('nina.user_id',true),'')::uuid)
         ON CONFLICT DO NOTHING`, [JSON.stringify(start)]);
       basedOn = 1;
     }
     await tx.query(`INSERT INTO nina_agent.config_draft(payload,revision,based_on,updated_by)
-      VALUES($1::jsonb,1,$2,nullif(current_setting('nina.user_id',true),'')::uuid) ON CONFLICT DO NOTHING`, [JSON.stringify(start), basedOn]);
+      VALUES($1::text::jsonb,1,$2,nullif(current_setting('nina.user_id',true),'')::uuid) ON CONFLICT DO NOTHING`, [JSON.stringify(start), basedOn]);
   }
   // Sem acesso aos procedimentos, a Nina só não conhece os valores.
   const procedures = async tx => {
@@ -129,7 +131,7 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     if (!exact(body, ['revision', 'payload'])) throw invalid('Dados inválidos.');
     const payload = validConfig(body.payload);
     await lockDraft(tx, revisionOf(body));
-    const [saved] = await tx.query(`UPDATE nina_agent.config_draft SET payload=$1::jsonb,revision=revision+1,updated_by=$2,updated_at=now()
+    const [saved] = await tx.query(`UPDATE nina_agent.config_draft SET payload=$1::text::jsonb,revision=revision+1,updated_by=$2,updated_at=now()
       RETURNING revision,updated_at`, [JSON.stringify(payload), user.id]);
     return { revision: saved.revision, updated_at: saved.updated_at };
   });
@@ -142,7 +144,7 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     if (latest && sha256(latest.payload) === sha256(payload)) throw new ApiError(409, 'AGENT_NOTHING_TO_PUBLISH', 'O rascunho é igual à versão publicada.');
     const version = (latest?.version ?? 0) + 1;
     await tx.query(`INSERT INTO nina_agent.config_versions(version,payload,payload_sha256,note,published_by)
-      VALUES($1,$2::jsonb,encode(sha256(convert_to($2::jsonb::text,'UTF8')),'hex'),$3,$4)`, [version, JSON.stringify(payload), body.note.trim(), user.id]);
+      VALUES($1,$2::text::jsonb,encode(sha256(convert_to($2::text::jsonb::text,'UTF8')),'hex'),$3,$4)`, [version, JSON.stringify(payload), body.note.trim(), user.id]);
     const [saved] = await tx.query(`UPDATE nina_agent.config_draft SET based_on=$1,revision=revision+1,updated_by=$2,updated_at=now() RETURNING revision`, [version, user.id]);
     return { version, revision: saved.revision };
   });
@@ -153,7 +155,7 @@ export function createAgentStudio(db, auth, config, fetcher, log = () => {}) {
     const [source] = await tx.query('SELECT payload FROM nina_agent.config_versions WHERE version=$1', [body.version]);
     if (!source) throw new ApiError(404, 'NOT_FOUND', 'Versão não encontrada.');
     const payload = validConfig(source.payload);
-    const [saved] = await tx.query(`UPDATE nina_agent.config_draft SET payload=$1::jsonb,based_on=$2,revision=revision+1,updated_by=$3,updated_at=now()
+    const [saved] = await tx.query(`UPDATE nina_agent.config_draft SET payload=$1::text::jsonb,based_on=$2,revision=revision+1,updated_by=$3,updated_at=now()
       RETURNING revision`, [JSON.stringify(payload), body.version, user.id]);
     return { revision: saved.revision, payload };
   });

@@ -175,6 +175,12 @@ test('agent studio: closed hours follow the clinic rule, and malformed answers o
   assert.equal((await json('/v1/agent/simulate', { body: { source: 'published', payload: null, at: '2026-12-02T10:00', messages } })).body.reply, 'Versão publicada.');
 });
 
+test('agent studio: JSON goes to the database as text, so every driver stores an object', async () => {
+  const source = await readFile(new URL('../server/src/agent-studio.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(source.match(/\$\d+::jsonb/g), null);
+  assert.ok((source.match(/\$\d+::text::jsonb/g) ?? []).length >= 5);
+});
+
 test('agent studio: code published before the 0012 migration stays ready and shows the previous page', async () => {
   const isolated = new PGlite(), staged = adapter(isolated);
   try {
